@@ -1,6 +1,7 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { INITIAL_MANAGE_GAMES } from '../constants/data';
 import { supabase } from '../lib/supabase';
+import { fetchRecommendations } from '../lib/recommender';
 
 const AppContext = createContext();
 
@@ -54,6 +55,14 @@ export function AppProvider({ children }) {
   const [userEmail, setUserEmail] = useState('');
   const [userName, setUserName] = useState('');
   const [routeGuardFeedback, setRouteGuardFeedback] = useState('');
+
+  // Recommendation State (hasil dari API TF-IDF + Cosine Similarity)
+  const [results, setResults] = useState([]);
+  const [resultsMeta, setResultsMeta] = useState(null);
+  const [isLoadingResults, setIsLoadingResults] = useState(false);
+  const [resultsError, setResultsError] = useState('');
+  const lastQueryRef = useRef(null);
+  const requestIdRef = useRef(0);
 
   // Manage Data State
   const [games, setGames] = useState(INITIAL_MANAGE_GAMES);
@@ -114,6 +123,33 @@ export function AppProvider({ children }) {
     fetchGames();
     fetchLogs();
   }, []);
+
+  // Minta rekomendasi ke API. Dipanggil dari halaman Cari Game.
+  const runRecommendation = async (query) => {
+    lastQueryRef.current = query;
+    const requestId = ++requestIdRef.current; // jawaban lama diabaikan bila ada pencarian baru
+    setIsLoadingResults(true);
+    setResultsError('');
+    setResults([]);
+    setResultsMeta(null);
+    try {
+      const data = await fetchRecommendations(query);
+      if (requestId !== requestIdRef.current) return;
+      // Field "score" dipakai tampilan lama untuk kemiripan (persen).
+      setResults((data.results || []).map((g) => ({ ...g, score: g.similarity, source: 'recommender' })));
+      setResultsMeta(data.meta || null);
+    } catch (err) {
+      if (requestId !== requestIdRef.current) return;
+      console.error('Gagal mengambil rekomendasi:', err);
+      setResultsError(err.message || 'Gagal mengambil rekomendasi.');
+    } finally {
+      if (requestId === requestIdRef.current) setIsLoadingResults(false);
+    }
+  };
+
+  const retryRecommendation = () => {
+    if (lastQueryRef.current) runRecommendation(lastQueryRef.current);
+  };
 
   const navigateTo = (view, options = {}) => {
     // Route guard: Cari game, Hasil, dan Analisis pasar wajib login
@@ -319,6 +355,12 @@ export function AppProvider({ children }) {
         setDescription,
         searchSummary,
         setSearchSummary,
+        results,
+        resultsMeta,
+        isLoadingResults,
+        resultsError,
+        runRecommendation,
+        retryRecommendation,
         isLoggedIn,
         role,
         setRole,

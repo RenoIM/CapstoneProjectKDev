@@ -19,6 +19,7 @@ export function SearchView() {
     description,
     setDescription,
     setSearchSummary,
+    runRecommendation,
     userEmail
   } = useApp();
 
@@ -103,6 +104,13 @@ export function SearchView() {
     } catch (err) {
       console.warn('Gagal mencatat riwayat riset ke Supabase:', err);
     }
+
+    // Minta rekomendasi ke API (hasil dan status loading ditampilkan di halaman Hasil)
+    runRecommendation({
+      genres: selectedGenres,
+      tags: selectedTags,
+      description: description.trim()
+    });
 
     navigateTo('results');
   };

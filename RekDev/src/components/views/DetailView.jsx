@@ -38,10 +38,14 @@ export function DetailView() {
   }
 
   // Format fields based on source
+  const isFromRecommender = selectedGame.source === 'recommender';
+
   const scoreText = isFromLibrary ? selectedGame.price : `${selectedGame.score}%`;
   const scoreLabel = isFromLibrary ? 'harga acuan' : 'kemiripan dengan idemu';
   const ownersText = isFromLibrary
     ? `${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1 }).format(selectedGame.owners >= 1000000 ? selectedGame.owners / 1000000 : selectedGame.owners / 1000)} ${selectedGame.owners >= 1000000 ? 'jt' : 'rb'} pemilik (data demo)`
+    : isFromRecommender
+    ? `${selectedGame.owners} (estimasi)`
     : `${selectedGame.owners} (simulasi)`;
 
   const genreText = isFromLibrary
@@ -52,7 +56,18 @@ export function DetailView() {
     ? (selectedGame.tagLabels || selectedGame.tags)
     : (selectedGame.allTags || selectedGame.tags);
 
-  const steamSearchUrl = `https://store.steampowered.com/search/?term=${encodeURIComponent(selectedGame.title)}`;
+  // Hasil dari API punya AppID asli, jadi tautkan langsung ke halaman toko game tersebut
+  const steamSearchUrl =
+    isFromRecommender && selectedGame.appId
+      ? `https://store.steampowered.com/app/${selectedGame.appId}`
+      : `https://store.steampowered.com/search/?term=${encodeURIComponent(selectedGame.title)}`;
+
+  const priceText =
+    selectedGame.price === null || selectedGame.price === undefined
+      ? '-'
+      : Number(selectedGame.price) === 0
+      ? 'Gratis'
+      : `$${Number(selectedGame.price).toFixed(2)}`;
 
   return (
     <section className="game-detail-view" id="game-detail-view" aria-labelledby="detail-title">
@@ -83,6 +98,21 @@ export function DetailView() {
           className={`relative min-h-[340px] rounded-lg flex flex-col items-center justify-center p-6 text-center select-none overflow-hidden border border-[#2d303a] shadow-inner ${selectedGame.artClass || 'game-art-one'}`}
           id="detail-art"
         >
+          {/* Gambar header Steam (hanya untuk hasil rekomendasi) */}
+          {isFromRecommender && selectedGame.headerImage && (
+            <>
+              <img
+                src={selectedGame.headerImage}
+                alt=""
+                className="absolute inset-0 w-full h-full object-cover"
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none';
+                }}
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-black/10 pointer-events-none"></div>
+            </>
+          )}
+
           {/* Subtle concentric rings for game capsule aesthetic */}
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-30">
             <div className="w-56 h-56 rounded-full border border-white/20"></div>
@@ -96,7 +126,7 @@ export function DetailView() {
 
           {/* Steam Capsule Identifier */}
           <div className="absolute top-3.5 right-3.5 z-10 px-2 py-0.5 bg-black/40 backdrop-blur border border-white/5 rounded text-[8px] text-[#9a9ca8]">
-            STEAM #{selectedGame.id}
+            STEAM #{selectedGame.appId ?? selectedGame.id}
           </div>
 
           {/* Centered Art Icon */}
@@ -118,7 +148,8 @@ export function DetailView() {
         <div className="detail-copy">
           <div className="flex items-center gap-2 mb-1">
             <span className="step-kicker">
-              DETAIL RISET <span className="demo-pill">DATA REFERENSI</span>
+              DETAIL RISET{' '}
+              {!isFromRecommender && <span className="demo-pill">DATA REFERENSI</span>}
             </span>
           </div>
 
@@ -158,15 +189,17 @@ export function DetailView() {
               <dd>{selectedGame.year}</dd>
             </div>
             <div>
-              <dt>Platform Dukungan</dt>
-              <dd>PC (Windows, macOS, Steam Deck)</dd>
+              <dt>{isFromRecommender ? 'Harga (USD)' : 'Platform Dukungan'}</dt>
+              <dd>{isFromRecommender ? priceText : 'PC (Windows, macOS, Steam Deck)'}</dd>
             </div>
           </dl>
         </div>
       </div>
 
       <p className="detail-disclaimer" id="detail-disclaimer">
-        Data pasar disimulasikan dari benchmark publik Steam sebagai bahan analisis &amp; validasi ide game indie.
+        {isFromRecommender
+          ? 'Data berasal dari dataset Steam. Estimasi pemilik berupa rentang dan bukan angka penjualan pasti.'
+          : 'Data pasar disimulasikan dari benchmark publik Steam sebagai bahan analisis & validasi ide game indie.'}
       </p>
     </section>
   );
