@@ -1,4 +1,5 @@
 // Pemanggil API rekomendasi (rekdev-api).
+// Alamat API diatur di file .env proyek React:  VITE_REC_API_URL=http://localhost:8000
 const API_URL = (import.meta.env.VITE_REC_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 
 const TIMEOUT_MS = 20000;

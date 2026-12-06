@@ -1,8 +1,9 @@
 """
-Cuman nge test aja ini mah berhasil atau gak
-pytest -q
-"""
+Tes otomatis mesin rekomendasi dengan data tiruan.
 
+Jalankan di folder rekdev-api:   pytest -q
+Tes ini tidak butuh Supabase maupun internet.
+"""
 import json
 import random
 
@@ -232,3 +233,101 @@ def test_owners_label():
     assert owners_label("1000000 - 2000000", None) == "1–2 jt"
     assert owners_label(None, 35000) == "±35 rb"
     assert owners_label(float("nan"), float("nan")) == "-"
+
+
+# ---------------------------------------------------------------- katalog
+def test_catalog_filters_by_genre_and_tag(engine):
+    cat = engine.catalog
+    out = cat.query(genre="Strategy", page_size=60)
+    assert out["total"] == 12 and all(i["title"].startswith("Tactics") for i in out["items"])
+    out = cat.query(tag="Co-op", page_size=60)
+    assert out["total"] == 12 and all(i["title"].startswith("Shooter") for i in out["items"])
+    out = cat.query(genre="Action", tag="Horror", page_size=60)
+    assert out["total"] == 12 and all(i["title"].startswith("Horror") for i in out["items"])
+    assert cat.query(genre="Tidak Ada")["total"] == 0
+
+
+def test_catalog_name_search_is_case_insensitive(engine):
+    assert engine.catalog.query(q="cozy GAME 1")["total"] == 3   # Cozy Game 1, 10, 11
+    assert engine.catalog.query(q="zzz")["items"] == []
+
+
+def test_catalog_pagination(engine):
+    cat = engine.catalog
+    p1, p2 = cat.query(page=1, page_size=20), cat.query(page=2, page_size=20)
+    assert p1["total"] == 48 and p1["pages"] == 3 and len(p1["items"]) == 20
+    assert not {i["id"] for i in p1["items"]} & {i["id"] for i in p2["items"]}
+    last = cat.query(page=3, page_size=20)
+    assert len(last["items"]) == 8
+    assert cat.query(page=99, page_size=20)["page"] == 3      # halaman berlebih dijepit
+
+
+def test_catalog_sorting(engine):
+    cat = engine.catalog
+    owners = [i["ownersNum"] for i in cat.query(sort="popular", page_size=60)["items"]]
+    assert owners == sorted(owners, reverse=True)
+    names = [i["title"] for i in cat.query(sort="name", page_size=60)["items"]]
+    assert names == sorted(names, key=str.lower)
+    years = [i["year"] for i in cat.query(sort="newest", page_size=60)["items"]]
+    assert years == sorted(years, reverse=True)
+    ratings = [i["positivePct"] for i in cat.query(sort="rating", page_size=60)["items"]]
+    assert ratings[0] >= ratings[-1]
+    assert cat.query(sort="ngawur")["total"] == 48              # sort tidak dikenal -> popular
+
+
+def test_catalog_item_has_no_similarity_fields_and_is_json_safe(engine):
+    item = engine.catalog.query()["items"][0]
+    json.dumps(item)
+    assert not {"similarity", "rank", "label", "finalScore"} & set(item)
+    assert item["headerImage"].startswith("https://") and item["developer"] == "Studio X"
+
+
+def test_facets_counts_and_labels(engine):
+    f = engine.catalog.facets()
+    genres = {g["value"]: g for g in f["genres"]}
+    assert genres["action"]["count"] == 24 and genres["action"]["label"] == "Action"
+    assert genres["strategy"]["count"] == 12
+    tags = {t["value"]: t for t in f["tags"]}
+    assert tags["co_op"]["label"] == "Co-op"                    # label asli untuk ditampilkan
+    assert f["genres"][0]["count"] >= f["genres"][-1]["count"]
+
+
+def test_stats_for_dashboard(engine, monkeypatch):
+    monkeypatch.delenv("DASHBOARD_EXCLUDE_GENRES", raising=False)
+    st = engine.catalog.stats()
+    assert st["total_games"] == 48
+    assert st["total_owners"] == pytest.approx(engine.df["_owners_mid"].sum())
+    assert st["genres"][0]["percent"] == 100.0
+    assert st["top_genre"]["name"] == st["genres"][0]["name"]
+    owners = [g["owners"] for g in st["genres"]]
+    assert owners == sorted(owners, reverse=True)
+    # satu game bisa masuk dua genre -> jumlah per genre boleh melebihi total unik
+    assert sum(owners) > st["total_owners"]
+
+
+def test_stats_excludes_configured_genres():
+    df = make_df(per_cluster=4)
+    import os
+    os.environ["DASHBOARD_EXCLUDE_GENRES"] = "casual"
+    try:
+        names = [g["token"] for g in Engine(df, Settings(min_df=1)).catalog.stats()["genres"]]
+    finally:
+        del os.environ["DASHBOARD_EXCLUDE_GENRES"]
+    assert "casual" not in names and "action" in names
+
+
+def test_catalog_without_genre_columns():
+    df = pd.DataFrame({"name": ["A", "B"], "soup": ["horror ghost", "farm garden"], "app_id": [1, 2]})
+    eng = Engine(df, Settings(min_df=1))
+    assert eng.catalog.facets() == {"genres": [], "tags": []}
+    assert eng.catalog.query(genre="Action")["total"] == 0
+    assert eng.catalog.query()["total"] == 2
+    with pytest.raises(LookupError):
+        eng.catalog.stats()
+
+
+def test_owners_mid_is_parsed_from_range_when_column_missing():
+    df = make_df(per_cluster=3).drop(columns=["owners_mid"])
+    eng = Engine(df, Settings(min_df=1))
+    assert eng.df["_owners_mid"].notna().all()
+    assert eng.recommend(["Action"], ["Horror"], "")["results"][0]["ownersNum"] > 0

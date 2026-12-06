@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { INITIAL_MANAGE_GAMES } from '../constants/data';
 import { supabase } from '../lib/supabase';
 import { fetchRecommendations } from '../lib/recommender';
 
@@ -64,9 +65,8 @@ export function AppProvider({ children }) {
   const requestIdRef = useRef(0);
 
   // Manage Data State
-  const [games, setGames] = useState([]);
-  const [isLoadingGames, setIsLoadingGames] = useState(true);
-  const [gamesError, setGamesError] = useState('');
+  const [games, setGames] = useState(INITIAL_MANAGE_GAMES);
+  const [isLoadingGames, setIsLoadingGames] = useState(false);
   const [updateLogs, setUpdateLogs] = useState([]);
   const [isLoadingLogs, setIsLoadingLogs] = useState(false);
 
@@ -74,7 +74,6 @@ export function AppProvider({ children }) {
   const fetchGames = async () => {
     try {
       setIsLoadingGames(true);
-      setGamesError('');
       const { data, error } = await supabase
         .from('games')
         .select('*')
@@ -82,14 +81,14 @@ export function AppProvider({ children }) {
 
       if (error) {
         console.error('Error fetching games from Supabase:', error);
-        setGamesError(error.message || 'Gagal memuat data game dari database.');
         return;
       }
 
-      setGames((data || []).map(mapFromSupabase));
+      if (data && data.length > 0) {
+        setGames(data.map(mapFromSupabase));
+      }
     } catch (err) {
       console.error('Unexpected error loading games:', err);
-      setGamesError(err.message || 'Gagal memuat data game dari database.');
     } finally {
       setIsLoadingGames(false);
     }
@@ -373,7 +372,6 @@ export function AppProvider({ children }) {
         setRouteGuardFeedback,
         games,
         isLoadingGames,
-        gamesError,
         updateLogs,
         isLoadingLogs,
         fetchGames,

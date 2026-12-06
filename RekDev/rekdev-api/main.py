@@ -1,5 +1,8 @@
 """
 Server API rekomendasi RekDev.
+
+Jalankan:   uvicorn main:app --reload --port 8000
+Uji di:     http://localhost:8000/docs
 """
 import os
 import secrets
@@ -10,7 +13,7 @@ from dotenv import load_dotenv
 
 load_dotenv()  # harus sebelum modul lain membaca os.environ
 
-from fastapi import FastAPI, Header, HTTPException  # noqa: E402
+from fastapi import FastAPI, Header, HTTPException, Query  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
@@ -81,6 +84,40 @@ def recommend(body: RecommendRequest):
         description=body.description,
         top_k=body.top_k,
     )
+
+
+def _ready() -> Engine:
+    if state.engine is None:
+        raise HTTPException(status_code=503, detail=state.error or "Model belum siap")
+    return state.engine
+
+
+@app.get("/games")
+def games(
+    q: str = Query(default="", max_length=100),
+    genre: str = Query(default="", max_length=60),
+    tag: str = Query(default="", max_length=60),
+    sort: str = Query(default="popular", pattern="^(popular|rating|newest|name)$"),
+    page: int = Query(default=1, ge=1, le=100000),
+    page_size: int = Query(default=24, ge=1, le=60),
+):
+    """Katalog untuk halaman Jelajah Game: cari nama, filter genre/tag, urutkan, paginasi."""
+    return _ready().catalog.query(q=q, genre=genre, tag=tag, sort=sort, page=page, page_size=page_size)
+
+
+@app.get("/facets")
+def facets():
+    """Genre dan tag terbanyak (beserta jumlah game) untuk mengisi dropdown filter."""
+    return _ready().catalog.facets()
+
+
+@app.get("/stats")
+def stats():
+    """Statistik genre untuk halaman Analisis Pasar."""
+    try:
+        return _ready().catalog.stats()
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @app.post("/reload")

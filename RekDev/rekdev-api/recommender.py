@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 
+from catalog import Catalog
 from text_utils import (
     as_list,
     build_soup,
@@ -24,7 +25,11 @@ from text_utils import (
     to_token,
 )
 
-
+# ---------------------------------------------------------------------------
+# Pemetaan nama kolom. Kiri = nama yang dipakai kode, kanan = kemungkinan nama
+# di tabel/CSV Anda (huruf besar/kecil, spasi, dan underscore diabaikan).
+# Kalau nama kolom Anda berbeda, tambahkan di daftar kanan.
+# ---------------------------------------------------------------------------
 COLUMN_CANDIDATES = {
     "id": ["id"],
     "app_id": ["app_id", "appid"],
@@ -97,7 +102,7 @@ class Settings:
 
 
 # ---------------------------------------------------------------------------
-# Skor kualitas & popularitas 
+# Skor kualitas & popularitas (dipakai hanya jika kolomnya belum ada)
 # ---------------------------------------------------------------------------
 def wilson_lower_bound(pos, n, z=1.96):
     pos = np.asarray(pos, dtype=float)
@@ -212,9 +217,20 @@ class Engine:
         self.X = self.vectorizer.fit_transform(df["soup"]).tocsr()
         self.vocab = self.vectorizer.vocabulary_
         self.loaded_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.catalog = Catalog(self)
 
     # -- skor ---------------------------------------------------------------
     def _prepare_scores(self, df: pd.DataFrame):
+        # titik tengah owners: dari kolom owners_mid, atau dari rentang "20000 - 50000"
+        if "owners_mid" in df.columns:
+            mid = _num(df["owners_mid"])
+        elif "owners" in df.columns:
+            rng = df["owners"].astype(str).str.replace(r"[,.]", "", regex=True).str.extract(r"(\d+)\s*-\s*(\d+)")
+            mid = (rng[0].astype(float) + rng[1].astype(float)) / 2
+        else:
+            mid = pd.Series(np.nan, index=df.index)
+        df["_owners_mid"] = mid.astype(float)
+
         # kualitas
         if "quality_score" in df.columns:
             q = _num(df["quality_score"]).fillna(0.0).clip(0, 1)
@@ -229,8 +245,8 @@ class Engine:
         # popularitas
         if "popularity_score" in df.columns:
             p = _num(df["popularity_score"]).fillna(0.0).clip(0, 1)
-        elif "owners_mid" in df.columns:
-            lg = np.log1p(_num(df["owners_mid"]).fillna(0).clip(lower=0))
+        elif df["_owners_mid"].notna().any():
+            lg = np.log1p(df["_owners_mid"].fillna(0).clip(lower=0))
             rng = lg.max() - lg.min()
             p = (lg - lg.min()) / rng if rng > 0 else lg * 0
         else:
@@ -275,7 +291,7 @@ class Engine:
             tok = to_token(item)
             if tok and tok not in selected:
                 selected.append(tok)
-        desc_clean = clean_text(description)  
+        desc_clean = clean_text(description)  # tanpa stopword, lihat catatan di text_utils
         query = ((" ".join(selected) + " ") * self.settings.query_weight + desc_clean).strip()
         known = [t for t in selected if t in self.vocab]
         unknown = [t for t in selected if t not in self.vocab]
@@ -323,6 +339,13 @@ class Engine:
             results.append(self._item(int(idx[o]), float(sim_c[o]), float(final[o]), rank))
         return {"results": results, "meta": meta}
 
+    # -- satu game untuk katalog (tanpa skor kemiripan) ---------------------
+    def item(self, i: int) -> dict:
+        d = self._item(i, 0.0, 0.0, 0)
+        for key in ("rank", "similarity", "finalScore", "label"):
+            d.pop(key, None)
+        return d
+
     # -- bentuk respons -----------------------------------------------------
     def _get(self, row, col):
         return _py(row[col]) if col in row.index else None
@@ -345,9 +368,8 @@ class Engine:
             m = re.match(r"\s*(\d{4})", str(release))
             year = m.group(1) if m else None
 
-        owners = owners_label(row["owners"] if "owners" in row.index else None,
-                              self._get(row, "owners_mid"))
-        owners_num = self._get(row, "owners_mid")
+        owners_num = _py(row["_owners_mid"])
+        owners = owners_label(row["owners"] if "owners" in row.index else None, owners_num)
 
         pct = _py(row["_positive_pct"])
         total = _py(row["_total_reviews"])
@@ -358,7 +380,7 @@ class Engine:
         else:
             reviews = "Belum ada data ulasan"
 
-        label = "PALING MIRIP" if rank == 1 else "COCOK SEBAGAI REFERENSI" if rank <= 3 else "MASIH RELEVAN"
+        label = "PALING MIRIP" if rank == 1 else "COCOK UNTUK IDEMU" if rank <= 3 else "MASIH RELEVAN"
         about = row["about"] if "about" in row.index else ""
 
         return {

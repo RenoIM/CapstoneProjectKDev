@@ -1,3 +1,10 @@
+"""
+Fungsi pembersih teks.
+
+PENTING: logika di file ini HARUS sama dengan yang Anda pakai di Colab
+(fungsi clean_list dan clean_text). Kalau berbeda, token di query tidak akan
+cocok dengan token di data dan skor kemiripan menjadi 0.
+"""
 import re
 from html import unescape
 

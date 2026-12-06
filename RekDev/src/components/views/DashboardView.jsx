@@ -1,22 +1,68 @@
-import React, { useState } from 'react';
-import { MARKET_DATA } from '../../constants/data';
+import React, { useState, useEffect, useMemo } from 'react';
+import { fetchStats, formatCompact } from '../../lib/catalog';
 import { Icon } from '../Icons';
 
+// Pilih kelipatan "bulat" (1, 2, 2.5, 5, 10 x 10^n) untuk sumbu grafik
+function niceStep(rawStep) {
+  if (!(rawStep > 0)) return 1;
+  const pow = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const unit = [1, 2, 2.5, 5, 10].find((m) => m * pow >= rawStep) || 10;
+  return unit * pow;
+}
+
 export function DashboardView() {
+  const [stats, setStats] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
+
   const [selectedCompareGenres, setSelectedCompareGenres] = useState([]);
   const [compareNotice, setCompareNotice] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setIsLoading(true);
+    setError('');
+    fetchStats(controller.signal)
+      .then((res) => {
+        setStats(res);
+        setIsLoading(false);
+      })
+      .catch((err) => {
+        if (err.name === 'AbortError') return;
+        setError(err.message || 'Gagal memuat statistik.');
+        setIsLoading(false);
+      });
+    return () => controller.abort();
+  }, [reloadKey]);
+
+  // Sumbu grafik: 5 garis (0 .. 4 langkah), lebar batang = pemilik / (4 langkah)
+  const chart = useMemo(() => {
+    const genres = stats?.genres || [];
+    const max = genres.reduce((m, g) => Math.max(m, g.owners), 0);
+    const step = niceStep(max / 4);
+    const axisMax = step * 4;
+    return {
+      ticks: [0, 1, 2, 3, 4].map((i) => (i === 0 ? '0' : formatCompact(step * i))),
+      rows: genres.map((g) => ({
+        ...g,
+        barPercent: axisMax > 0 ? Math.min(100, (g.owners / axisMax) * 100) : 0,
+        label: formatCompact(g.owners)
+      }))
+    };
+  }, [stats]);
 
   const handleToggleCompare = (genreName) => {
     setCompareNotice('');
     if (selectedCompareGenres.includes(genreName)) {
-      setSelectedCompareGenres(prev => prev.filter(g => g !== genreName));
+      setSelectedCompareGenres((prev) => prev.filter((g) => g !== genreName));
       return;
     }
     if (selectedCompareGenres.length >= 3) {
       setCompareNotice('Maksimal tiga genre dapat dibandingkan sekaligus.');
       return;
     }
-    setSelectedCompareGenres(prev => [...prev, genreName]);
+    setSelectedCompareGenres((prev) => [...prev, genreName]);
   };
 
   const getCompareStatusText = () => {
@@ -24,36 +70,61 @@ export function DashboardView() {
     if (selectedCompareGenres.length === 0) {
       return 'Pilih genre untuk membandingkan jumlah pemilik.';
     }
-    const summary = selectedCompareGenres.map(name => {
-      const g = MARKET_DATA.genres.find(item => item.name === name);
-      return `${name} ${g?.count || ''}`;
+    const summary = selectedCompareGenres.map((name) => {
+      const g = chart.rows.find((item) => item.name === name);
+      return `${name} ${g?.label || ''}`;
     });
     return `${selectedCompareGenres.length} genre dipilih: ${summary.join(' · ')}`;
   };
 
+  const heading = (
+    <div className="dashboard-heading">
+      <div>
+        <span className="step-kicker">ANALISIS PASAR</span>
+        <h2 id="dashboard-title">Genre populer di Steam</h2>
+        <p>Lihat gambaran minat pemain sebagai bahan pertimbangan ide game</p>
+      </div>
+      {stats && (
+        <span className="period-select">
+          Dataset Steam · {new Intl.NumberFormat('id-ID').format(stats.total_games)} game
+        </span>
+      )}
+    </div>
+  );
+
+  if (isLoading || error || !stats) {
+    return (
+      <section className="dashboard-view" id="dashboard-view" aria-labelledby="dashboard-title">
+        {heading}
+        {error ? (
+          <div className="market-panel" role="alert" style={{ padding: 24 }}>
+            <p>{error}</p>
+            <button type="button" className="edit-search-button" onClick={() => setReloadKey((k) => k + 1)}>
+              <span>Coba lagi</span>
+            </button>
+          </div>
+        ) : (
+          <p className="market-panel" role="status" style={{ padding: 24 }}>
+            Menghitung statistik dari dataset…
+          </p>
+        )}
+      </section>
+    );
+  }
+
+  const top = stats.top_genre;
+  const top5 = chart.rows.slice(0, 5);
+  const excluded = (stats.excluded_genres || []).map((g) => g.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()));
+
   return (
     <section className="dashboard-view" id="dashboard-view" aria-labelledby="dashboard-title">
-      <div className="dashboard-heading">
-        <div>
-          <span className="step-kicker">
-            ANALISIS PASAR <span className="demo-pill">DATA DEMO</span>
-          </span>
-          <h2 id="dashboard-title">Genre populer di Steam</h2>
-          <p>Lihat gambaran minat pemain sebagai bahan pertimbangan ide game</p>
-        </div>
-        <button className="period-select" type="button" aria-label="Periode data">
-          Dataset 2024{' '}
-          <span>
-            <Icon name="chevron-down" />
-          </span>
-        </button>
-      </div>
+      {heading}
 
       <div className="market-kpis">
         <article className="market-kpi">
           <span className="kpi-label">TOTAL ESTIMASI PEMILIK</span>
-          <strong>{MARKET_DATA.totalOwners}</strong>
-          <span className="kpi-foot">di seluruh genre demo</span>
+          <strong>{formatCompact(stats.total_owners)}</strong>
+          <span className="kpi-foot">di seluruh dataset</span>
           <span className="kpi-symbol">
             <Icon name="users" />
           </span>
@@ -61,8 +132,8 @@ export function DashboardView() {
 
         <article className="market-kpi">
           <span className="kpi-label">RATA-RATA PER GENRE</span>
-          <strong>{MARKET_DATA.avgOwners}</strong>
-          <span className="kpi-foot">estimasi pemilik</span>
+          <strong>{formatCompact(stats.avg_owners_per_genre)}</strong>
+          <span className="kpi-foot">estimasi pemilik, {chart.rows.length} genre teratas</span>
           <span className="kpi-symbol">
             <Icon name="chart" />
           </span>
@@ -70,8 +141,8 @@ export function DashboardView() {
 
         <article className="market-kpi accent-kpi">
           <span className="kpi-label">GENRE TERATAS</span>
-          <strong>{MARKET_DATA.topGenre}</strong>
-          <span className="kpi-foot">{MARKET_DATA.topGenreOwners} estimasi pemilik</span>
+          <strong>{top ? top.name : '-'}</strong>
+          <span className="kpi-foot">{top ? formatCompact(top.owners) : '-'} estimasi pemilik</span>
           <span className="kpi-symbol">
             <Icon name="sparkle" />
           </span>
@@ -93,7 +164,7 @@ export function DashboardView() {
           <div
             className="genre-chart"
             role="img"
-            aria-label="Grafik data demo estimasi pemilik genre Steam."
+            aria-label="Grafik estimasi pemilik per genre berdasarkan dataset Steam."
           >
             <div className="chart-gridlines">
               <i></i>
@@ -103,7 +174,7 @@ export function DashboardView() {
               <i></i>
             </div>
 
-            {MARKET_DATA.genres.map((g) => {
+            {chart.rows.map((g) => {
               const isSelected = selectedCompareGenres.includes(g.name);
               const isMuted = selectedCompareGenres.length > 0 && !isSelected;
 
@@ -112,23 +183,21 @@ export function DashboardView() {
               if (isMuted) rowClass += ' comparison-muted';
 
               return (
-                <div key={g.name} className={rowClass} data-genre={g.name}>
+                <div key={g.token} className={rowClass} data-genre={g.name}>
                   <span>{g.name}</span>
                   <div className="bar-track">
-                    <i style={{ '--bar': g.percent }}></i>
+                    <i style={{ '--bar': `${g.barPercent}%` }}></i>
                   </div>
-                  <b>{g.count}</b>
+                  <b>{g.label}</b>
                 </div>
               );
             })}
           </div>
 
           <div className="chart-axis">
-            <span>0</span>
-            <span>50 jt</span>
-            <span>100 jt</span>
-            <span>150 jt</span>
-            <span>200 jt</span>
+            {chart.ticks.map((t, i) => (
+              <span key={i}>{t}</span>
+            ))}
           </div>
         </section>
 
@@ -138,20 +207,20 @@ export function DashboardView() {
               <span className="panel-eyebrow">PERINGKAT</span>
               <h3>Genre paling ramai</h3>
             </div>
-            <span className="ranking-badge">TOP 5</span>
+            <span className="ranking-badge">TOP {top5.length}</span>
           </div>
 
           <ol className="genre-ranking">
-            {MARKET_DATA.top5.map((item) => (
-              <li key={item.rank}>
-                <span className={`rank-number ${item.isFirst ? 'rank-first' : ''}`}>
-                  {item.rank}
+            {top5.map((item, i) => (
+              <li key={item.token}>
+                <span className={`rank-number ${i === 0 ? 'rank-first' : ''}`}>
+                  {String(i + 1).padStart(2, '0')}
                 </span>
                 <span className="rank-copy">
                   <strong>{item.name}</strong>
-                  <small>{item.owners}</small>
+                  <small>{item.label} pemilik</small>
                 </span>
-                <span className="rank-share">{item.share}</span>
+                <span className="rank-share">{Math.round(item.percent)}%</span>
               </li>
             ))}
           </ol>
@@ -160,7 +229,7 @@ export function DashboardView() {
             <span>
               <Icon name="bulb" />
             </span>
-            <p>Action punya estimasi pemilik paling tinggi pada data demo ini.</p>
+            <p>{top ? `${top.name} punya estimasi pemilik paling tinggi pada dataset ini.` : '-'}</p>
           </div>
         </aside>
       </div>
@@ -179,11 +248,11 @@ export function DashboardView() {
           id="genre-compare-options"
           aria-label="Pilih genre untuk dibandingkan"
         >
-          {MARKET_DATA.genres.map((g) => {
+          {chart.rows.map((g) => {
             const isSelected = selectedCompareGenres.includes(g.name);
             return (
               <button
-                key={g.name}
+                key={g.token}
                 type="button"
                 data-genre={g.name}
                 className={isSelected ? 'selected' : ''}
@@ -202,7 +271,9 @@ export function DashboardView() {
       </section>
 
       <p className="dashboard-disclaimer">
-        Angka pada dashboard ini adalah data demo untuk pratinjau antarmuka, bukan statistik Steam aktual.
+        Estimasi pemilik dihitung dari titik tengah rentang pada dataset Steam, jadi bersifat perkiraan. Satu game
+        bisa masuk lebih dari satu genre, sehingga angka antar-genre tidak dijumlahkan
+        {excluded.length > 0 ? `, dan ${excluded.join(' serta ')} tidak ikut dihitung` : ''}.
       </p>
     </section>
   );
