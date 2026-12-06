@@ -46,6 +46,7 @@ export const EXAMPLE_IDEAS = {
   }
 };
 
+/*
 export const MOCK_RESULTS = [
   {
     id: 1,
@@ -325,7 +326,7 @@ export const HISTORY_ACTIVITIES = [
     dateFormatted: "30 Jun 2026"
   }
 ];
-
+*/
 export const MARKET_DATA = {
   totalOwners: "540 jt",
   avgOwners: "67,5 jt",

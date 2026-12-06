@@ -1,3 +1,4 @@
+/*
 import React, { useState, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { HISTORY_ACTIVITIES } from '../../constants/data';
@@ -386,3 +387,4 @@ export function ManageView() {
     </section>
   );
 }
+*/

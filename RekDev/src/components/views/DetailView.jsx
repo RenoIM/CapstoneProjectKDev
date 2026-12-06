@@ -41,9 +41,13 @@ export function DetailView() {
   const isFromRecommender = selectedGame.source === 'recommender';
 
   const scoreText = isFromLibrary ? selectedGame.price : `${selectedGame.score}%`;
-  const scoreLabel = isFromLibrary ? 'harga acuan' : 'kemiripan dengan idemu';
+  const formatOwnersNum = (n) =>
+    n >= 1000000
+      ? `${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1 }).format(n / 1000000)} jt`
+      : `${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1 }).format(n / 1000)} rb`;
+
   const ownersText = isFromLibrary
-    ? `${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1 }).format(selectedGame.owners >= 1000000 ? selectedGame.owners / 1000000 : selectedGame.owners / 1000)} ${selectedGame.owners >= 1000000 ? 'jt' : 'rb'} pemilik (data demo)`
+    ? `${formatOwnersNum(Number(selectedGame.owners) || 0)} pemilik (estimasi)`
     : isFromRecommender
     ? `${selectedGame.owners} (estimasi)`
     : `${selectedGame.owners} (simulasi)`;
@@ -58,7 +62,7 @@ export function DetailView() {
 
   // Hasil dari API punya AppID asli, jadi tautkan langsung ke halaman toko game tersebut
   const steamSearchUrl =
-    isFromRecommender && selectedGame.appId
+    (isFromRecommender || isFromLibrary) && selectedGame.appId
       ? `https://store.steampowered.com/app/${selectedGame.appId}`
       : `https://store.steampowered.com/search/?term=${encodeURIComponent(selectedGame.title)}`;
 
@@ -119,29 +123,10 @@ export function DetailView() {
             <div className="absolute w-72 h-72 rounded-full border border-white/10"></div>
           </div>
 
-          {/* Top Genre Badge */}
-          <div className="absolute top-3.5 left-3.5 z-10 px-2.5 py-1 bg-[#151820]/80 backdrop-blur-md border border-white/10 rounded text-[9px] font-semibold text-[#e4e4eb] tracking-wide">
-            {isFromLibrary ? (selectedGame.genreLabel || selectedGame.genre) : selectedGame.mode || 'STEAM GAME'}
-          </div>
-
           {/* Steam Capsule Identifier */}
           <div className="absolute top-3.5 right-3.5 z-10 px-2 py-0.5 bg-black/40 backdrop-blur border border-white/5 rounded text-[8px] text-[#9a9ca8]">
             STEAM #{selectedGame.appId ?? selectedGame.id}
           </div>
-
-          {/* Centered Art Icon */}
-          <div className="relative z-10 w-20 h-20 rounded-2xl bg-black/25 backdrop-blur-sm border border-white/15 flex items-center justify-center text-[#f4f3f8] mb-3.5 shadow-xl">
-            <Icon name={selectedGame.artIcon || 'sparkle'} width="38px" height="38px" />
-          </div>
-
-          {/* Stylized Typography */}
-          <h3 className="relative z-10 font-display font-bold text-lg tracking-wider text-white/95 uppercase m-0 leading-tight drop-shadow-md">
-            {selectedGame.artText ? selectedGame.artText.replace('\n', ' ') : selectedGame.title}
-          </h3>
-
-          <span className="relative z-10 text-[9px] text-white/70 tracking-widest mt-1 uppercase font-medium">
-            {selectedGame.developer || 'Indie Game Reference'}
-          </span>
         </div>
 
         {/* Game Information & Metrics */}
@@ -157,6 +142,7 @@ export function DetailView() {
 
           <div className="detail-match">
             <span className="match-score">
+              <dt>Similarity Score</dt>
               <strong id="detail-score">{scoreText}</strong>
             </span>
           </div>
@@ -204,4 +190,3 @@ export function DetailView() {
     </section>
   );
 }
-

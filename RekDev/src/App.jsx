@@ -7,7 +7,6 @@ import { ResultsView } from './components/views/ResultsView';
 import { DetailView } from './components/views/DetailView';
 import { DashboardView } from './components/views/DashboardView';
 import { LibraryView } from './components/views/LibraryView';
-import { ManageView } from './components/views/ManageView';
 import { AccountView } from './components/views/AccountView';
 import { Icon } from './components/Icons';
 
@@ -32,7 +31,6 @@ function MainLayout() {
             {currentView === 'detail' && <DetailView />}
             {currentView === 'dashboard' && <DashboardView />}
             {currentView === 'library' && <LibraryView />}
-            {currentView === 'manage' && <ManageView />}
             {currentView === 'account' && <AccountView />}
           </>
         )}

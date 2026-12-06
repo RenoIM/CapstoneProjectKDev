@@ -24,11 +24,7 @@ from text_utils import (
     to_token,
 )
 
-# ---------------------------------------------------------------------------
-# Pemetaan nama kolom. Kiri = nama yang dipakai kode, kanan = kemungkinan nama
-# di tabel/CSV Anda (huruf besar/kecil, spasi, dan underscore diabaikan).
-# Kalau nama kolom Anda berbeda, tambahkan di daftar kanan.
-# ---------------------------------------------------------------------------
+
 COLUMN_CANDIDATES = {
     "id": ["id"],
     "app_id": ["app_id", "appid"],
@@ -101,7 +97,7 @@ class Settings:
 
 
 # ---------------------------------------------------------------------------
-# Skor kualitas & popularitas (dipakai hanya jika kolomnya belum ada)
+# Skor kualitas & popularitas 
 # ---------------------------------------------------------------------------
 def wilson_lower_bound(pos, n, z=1.96):
     pos = np.asarray(pos, dtype=float)
@@ -279,7 +275,7 @@ class Engine:
             tok = to_token(item)
             if tok and tok not in selected:
                 selected.append(tok)
-        desc_clean = clean_text(description)  # tanpa stopword, lihat catatan di text_utils
+        desc_clean = clean_text(description)  
         query = ((" ".join(selected) + " ") * self.settings.query_weight + desc_clean).strip()
         known = [t for t in selected if t in self.vocab]
         unknown = [t for t in selected if t not in self.vocab]
@@ -362,7 +358,7 @@ class Engine:
         else:
             reviews = "Belum ada data ulasan"
 
-        label = "PALING MIRIP" if rank == 1 else "COCOK UNTUK IDEMU" if rank <= 3 else "MASIH RELEVAN"
+        label = "PALING MIRIP" if rank == 1 else "COCOK SEBAGAI REFERENSI" if rank <= 3 else "MASIH RELEVAN"
         about = row["about"] if "about" in row.index else ""
 
         return {

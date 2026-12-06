@@ -1,12 +1,4 @@
-"""
-Pemuat data. Dua sumber, dipilih lewat DATA_SOURCE di file .env:
 
-  DATA_SOURCE=csv        -> baca file lokal (CSV_PATH). Cocok untuk uji pertama.
-  DATA_SOURCE=supabase   -> baca tabel Supabase (SUPABASE_TABLE) per 1000 baris.
-
-Untuk Supabase, hasil unduhan disimpan di cache lokal supaya server yang
-di-restart tidak perlu mengunduh 100 ribu+ baris lagi.
-"""
 import os
 import re
 

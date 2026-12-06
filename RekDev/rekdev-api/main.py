@@ -1,8 +1,5 @@
 """
 Server API rekomendasi RekDev.
-
-Jalankan:   uvicorn main:app --reload --port 8000
-Uji di:     http://localhost:8000/docs
 """
 import os
 import secrets

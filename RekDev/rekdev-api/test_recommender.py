@@ -1,9 +1,8 @@
 """
-Tes otomatis mesin rekomendasi dengan data tiruan.
-
-Jalankan di folder rekdev-api:   pytest -q
-Tes ini tidak butuh Supabase maupun internet.
+Cuman nge test aja ini mah berhasil atau gak
+pytest -q
 """
+
 import json
 import random
 
