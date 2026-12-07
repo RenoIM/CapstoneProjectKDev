@@ -1,0 +1,7 @@
+.env
+venv/
+__pycache__/
+cache/
+*.pkl
+games_clean.csv
+games_clean.parquet
