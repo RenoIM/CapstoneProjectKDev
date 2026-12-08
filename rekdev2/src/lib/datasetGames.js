@@ -18,7 +18,7 @@ const CANDIDATES = {
   owners: ['estimatedowners', 'ownersestimated', 'owners'],
 };
 
-// Cocokkan kolom nyata di tabel dengan kandidat di atas
+
 export function detectColumns(sampleRow) {
   const byNorm = {};
   Object.keys(sampleRow || {}).forEach((k) => {

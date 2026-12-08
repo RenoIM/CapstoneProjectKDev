@@ -1,8 +1,5 @@
 """
-Server API rekomendasi RekDev.
-
-Jalankan:   uvicorn main:app --reload --port 8000
-Uji di:     http://localhost:8000/docs
+Server API nya buat rekomendasi RekDev.
 """
 import os
 import secrets
@@ -17,6 +14,7 @@ from fastapi import FastAPI, Header, HTTPException, Query  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
+import data_source  # noqa: E402
 from data_source import load_games  # noqa: E402
 from recommender import Engine, Settings  # noqa: E402
 
@@ -68,8 +66,8 @@ class RecommendRequest(BaseModel):
 @app.get("/health")
 def health():
     if state.engine is None:
-        return {"ok": False, "error": state.error or "Model belum dimuat"}
-    return {"ok": True, **state.engine.info()}
+        return {"ok": False, "error": state.error or "Model belum dimuat", "load": data_source.LAST_LOAD}
+    return {"ok": True, **state.engine.info(), "load": data_source.LAST_LOAD}
 
 
 @app.post("/recommend")
@@ -109,6 +107,16 @@ def games(
 def facets():
     """Genre dan tag terbanyak (beserta jumlah game) untuk mengisi dropdown filter."""
     return _ready().catalog.facets()
+
+
+@app.get("/facets/search")
+def facets_search(
+    kind: str = Query(default="tags", pattern="^(genres|tags)$"),
+    q: str = Query(default="", max_length=60),
+    limit: int = Query(default=30, ge=1, le=100),
+):
+    """Cari genre/tag di SELURUH data (bukan hanya yang terpopuler), untuk kolom cari di halaman Cari Game."""
+    return {"items": _ready().catalog.search_facets(kind=kind, q=q, limit=limit)}
 
 
 @app.get("/stats")

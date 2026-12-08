@@ -21,14 +21,13 @@ from text_utils import (
     build_soup,
     clean_text,
     get_stopwords,
+    pretty_label,
     short_text,
     to_token,
 )
 
 # ---------------------------------------------------------------------------
-# Pemetaan nama kolom. Kiri = nama yang dipakai kode, kanan = kemungkinan nama
-# di tabel/CSV Anda (huruf besar/kecil, spasi, dan underscore diabaikan).
-# Kalau nama kolom Anda berbeda, tambahkan di daftar kanan.
+# buat jaga jaga kalau namanya lupa
 # ---------------------------------------------------------------------------
 COLUMN_CANDIDATES = {
     "id": ["id"],
@@ -183,11 +182,13 @@ class Engine:
             )
 
         df = raw_df[list(self.columns.values())].rename(columns={v: k for k, v in self.columns.items()}).copy()
+        rows_input = len(df)
         df = df.dropna(subset=["name"])
         df["name"] = df["name"].astype(str).str.strip()
         df = df[df["name"] != ""]
+        dropped_no_name = rows_input - len(df)
 
-        # --- soup: pakai dari Colab bila ada, kalau tidak bangun sendiri
+        # --- soup buat jaga jaga aja sih intinya kalau soup nya ilang
         self.soup_source = "kolom soup"
         if "soup" in df.columns:
             df["soup"] = df["soup"].fillna("").astype(str)
@@ -200,7 +201,14 @@ class Engine:
             cats = df["categories"] if "categories" in df.columns else empty
             about = df["about"] if "about" in df.columns else empty
             df["soup"] = [build_soup(t, g, c, a, stop=stop) for t, g, c, a in zip(tags, genres, cats, about)]
+        before_soup = len(df)
         df = df[df["soup"].str.strip() != ""].reset_index(drop=True)
+        self.load_stats = {
+            "rows_input": int(rows_input),
+            "dropped_no_name": int(dropped_no_name),
+            "dropped_empty_soup": int(before_soup - len(df)),
+            "rows_used": int(len(df)),
+        }
         if df.empty:
             raise ValueError("Semua baris memiliki soup kosong. Periksa hasil cleaning di Colab.")
 
@@ -221,7 +229,7 @@ class Engine:
 
     # -- skor ---------------------------------------------------------------
     def _prepare_scores(self, df: pd.DataFrame):
-        # titik tengah owners: dari kolom owners_mid, atau dari rentang "20000 - 50000"
+        # titik tengah owners yang diambil intinya
         if "owners_mid" in df.columns:
             mid = _num(df["owners_mid"])
         elif "owners" in df.columns:
@@ -273,6 +281,11 @@ class Engine:
         return {
             "rows": int(len(self.df)),
             "vocabulary": int(len(self.vocab)),
+            "rows_input": self.load_stats["rows_input"],
+            "rows_dropped": {
+                "no_name": self.load_stats["dropped_no_name"],
+                "empty_soup": self.load_stats["dropped_empty_soup"],
+            },
             "soup_source": self.soup_source,
             "columns_found": self.columns,
             "columns_missing_optional": optional,
@@ -352,8 +365,8 @@ class Engine:
 
     def _item(self, i: int, sim: float, final: float, rank: int) -> dict:
         row = self.df.iloc[i]
-        genres = as_list(row["genres"]) if "genres" in row.index else []
-        tags = as_list(row["tags"]) if "tags" in row.index else []
+        genres = [pretty_label(g) for g in as_list(row["genres"])] if "genres" in row.index else []
+        tags = [pretty_label(t) for t in as_list(row["tags"])] if "tags" in row.index else []
         all_tags = list(dict.fromkeys(genres + tags))
 
         app_id = self._get(row, "app_id")

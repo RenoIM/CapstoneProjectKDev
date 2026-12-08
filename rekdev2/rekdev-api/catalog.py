@@ -1,8 +1,5 @@
 """
-Katalog dan statistik untuk halaman Jelajah Game dan Analisis Pasar.
-
-Bekerja di atas data yang sama dengan mesin rekomendasi (Engine.df), jadi
-tidak ada tabel atau pemuatan data tambahan.
+Katalog dan statistik untuk halaman Jelajah Game dan Analisis Pasar
 """
 import math
 import os
@@ -11,7 +8,7 @@ from collections import Counter, defaultdict
 import numpy as np
 import pandas as pd
 
-from text_utils import as_list, to_token
+from text_utils import as_list, pretty_label, to_token
 
 SORTS = ("popular", "rating", "newest", "name")
 
@@ -54,7 +51,7 @@ class Catalog:
                 if not tok:
                     continue
                 tokens.add(tok)
-                labels.setdefault(tok, item.strip())
+                labels.setdefault(tok, pretty_label(item.strip()))
             counts.update(tokens)
             sets.append(tokens)
         return sets, labels, counts
@@ -118,7 +115,7 @@ class Catalog:
             "page_size": page_size,
         }
 
-    def facets(self, max_genres=25, max_tags=40) -> dict:
+    def facets(self, max_genres=60, max_tags=40) -> dict:
         def top(counts, labels, limit):
             return [
                 {"value": tok, "label": labels[tok], "count": int(c)}
@@ -128,7 +125,31 @@ class Catalog:
         return {
             "genres": top(self.genre_counts, self.genre_labels, max_genres),
             "tags": top(self.tag_counts, self.tag_labels, max_tags),
+            "total_genres": len(self.genre_counts),
+            "total_tags": len(self.tag_counts),
         }
+
+    def search_facets(self, kind="tags", q="", limit=30) -> list:
+        """Cari genre/tag berdasarkan teks (untuk kolom cari di halaman Cari Game).
+
+        Mencari di SEMUA nilai di data, bukan hanya yang terpopuler, jadi daftar
+        tidak perlu ditulis manual di kode.
+        """
+        counts = self.genre_counts if kind == "genres" else self.tag_counts
+        labels = self.genre_labels if kind == "genres" else self.tag_labels
+        text = (q or "").strip().lower()
+        text_tok = to_token(text)
+        matches = []
+        for tok, c in counts.items():
+            label = labels[tok]
+            if not text or text in label.lower() or (text_tok and text_tok in tok):
+                starts = label.lower().startswith(text) if text else True
+                matches.append((not starts, -c, label, tok))
+        matches.sort()
+        return [
+            {"value": tok, "label": label, "count": int(-neg_c)}
+            for _, neg_c, label, tok in matches[: max(1, int(limit))]
+        ]
 
     # ------------------------------------------------------------------ statistik
     def stats(self, max_genres=8) -> dict:

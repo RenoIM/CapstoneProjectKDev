@@ -1,5 +1,4 @@
 // Pemanggil API katalog dan statistik (rekdev-api): /games, /facets, /stats.
-// Alamat API diatur lewat VITE_REC_API_URL di .env proyek React.
 const API_URL = (import.meta.env.VITE_REC_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 const TIMEOUT_MS = 20000;
 
@@ -48,6 +47,10 @@ async function request(path, params = {}, signal) {
 export const fetchCatalog = (params, signal) => request('/games', params, signal);
 export const fetchFacets = (signal) => request('/facets', {}, signal);
 export const fetchStats = (signal) => request('/stats', {}, signal);
+
+// Cari genre/tag di SELURUH data (kind: 'genres' | 'tags'), bukan hanya yang terpopuler
+export const searchFacets = (kind, q, limit, signal) =>
+  request('/facets/search', { kind, q, limit }, signal).then((res) => res.items || []);
 
 // ---- format angka (dipakai Library dan Dashboard) ---------------------------
 const nf = (max = 1) => new Intl.NumberFormat('id-ID', { maximumFractionDigits: max });

@@ -38,7 +38,7 @@ const mapFromSupabase = (row) => {
 };
 
 export function AppProvider({ children }) {
-  // Navigation - default to 'account' for unauthenticated visitors
+  // 
   const [currentView, setCurrentView] = useState('account');
   const [detailSource, setDetailSource] = useState('results');
   const [selectedGame, setSelectedGame] = useState(null);
@@ -99,7 +99,7 @@ export function AppProvider({ children }) {
   const [userName, setUserName] = useState('');
   const [routeGuardFeedback, setRouteGuardFeedback] = useState('');
 
-  // Recommendation State (hasil dari API TF-IDF + Cosine Similarity)
+  // Recommendation (hasil dari API TF-IDF + Cosine Similarity)
   const [results, setResults] = useState([]);
   const [resultsMeta, setResultsMeta] = useState(null);
   const [isLoadingResults, setIsLoadingResults] = useState(false);
