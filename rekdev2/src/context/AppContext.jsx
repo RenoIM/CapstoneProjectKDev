@@ -5,6 +5,22 @@ import { fetchRecommendations } from '../lib/recommender';
 
 const AppContext = createContext();
 
+// ---- Bookmark helpers ----
+export const bookmarkKey = (game) =>
+  game ? String(game.appId ?? game.id ?? game.title ?? '') : '';
+
+const toBookmarkSnapshot = (game) => {
+  // Simpan salinan data game agar daftar bookmark tampil tanpa memanggil API lagi.
+  const snap = { ...game };
+  delete snap.artClass;
+  const isReal = snap.source === 'recommender' || snap.source === 'catalog';
+  // Skor kemiripan hanya berlaku untuk satu pencarian, jadi tidak ikut disimpan.
+  delete snap.score;
+  delete snap.similarity;
+  snap.source = isReal ? 'catalog' : snap.source;
+  return snap;
+};
+
 const mapFromSupabase = (row) => {
   const gList = Array.isArray(row.genres) && row.genres.length > 0 ? row.genres : [row.genre || 'Simulation'];
   const firstGenre = gList[0] || 'Simulation';
@@ -38,59 +54,16 @@ const mapFromSupabase = (row) => {
 };
 
 export function AppProvider({ children }) {
-  // 
+  // Navigation - default to 'account' for unauthenticated visitors
   const [currentView, setCurrentView] = useState('account');
   const [detailSource, setDetailSource] = useState('results');
   const [selectedGame, setSelectedGame] = useState(null);
-
-  useEffect(() => {
-    document.documentElement.removeAttribute('data-theme');
-    localStorage.removeItem('rekdev_theme');
-  }, []);
 
   // Search State
   const [selectedGenres, setSelectedGenres] = useState([]);
   const [selectedTags, setSelectedTags] = useState([]);
   const [description, setDescription] = useState('');
   const [searchSummary, setSearchSummary] = useState('');
-
-  // Riwayat Riset Ide Game (disimpan ke localStorage untuk diakses dari Topbar)
-  const [searchHistory, setSearchHistory] = useState(() => {
-    try {
-      const saved = localStorage.getItem('rekdev_search_history');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-
-  const addSearchHistory = (entry) => {
-    setSearchHistory((prev) => {
-      const updated = [
-        {
-          id: Date.now().toString(),
-          timestamp: new Date().toISOString(),
-          ...entry
-        },
-        ...prev.filter((item) => item.description !== entry.description).slice(0, 7)
-      ];
-      try {
-        localStorage.setItem('rekdev_search_history', JSON.stringify(updated));
-      } catch (err) {
-        console.warn('Gagal menyimpan riwayat riset lokal:', err);
-      }
-      return updated;
-    });
-  };
-
-  const clearSearchHistory = () => {
-    setSearchHistory([]);
-    try {
-      localStorage.removeItem('rekdev_search_history');
-    } catch (err) {
-      console.warn('Gagal menghapus riwayat riset lokal:', err);
-    }
-  };
 
   // Session
   const [isLoggedIn, setIsLoggedIn] = useState(false);
@@ -99,7 +72,7 @@ export function AppProvider({ children }) {
   const [userName, setUserName] = useState('');
   const [routeGuardFeedback, setRouteGuardFeedback] = useState('');
 
-  // Recommendation (hasil dari API TF-IDF + Cosine Similarity)
+  // Recommendation State (hasil dari API TF-IDF + Cosine Similarity)
   const [results, setResults] = useState([]);
   const [resultsMeta, setResultsMeta] = useState(null);
   const [isLoadingResults, setIsLoadingResults] = useState(false);
@@ -229,6 +202,95 @@ export function AppProvider({ children }) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  // ---------- Bookmark ----------
+  const [bookmarks, setBookmarks] = useState([]);
+  const [isLoadingBookmarks, setIsLoadingBookmarks] = useState(false);
+  const [bookmarkError, setBookmarkError] = useState('');
+
+  const fetchBookmarks = async (email = userEmail) => {
+    if (!email) {
+      setBookmarks([]);
+      return;
+    }
+    setIsLoadingBookmarks(true);
+    setBookmarkError('');
+    try {
+      const { data, error } = await supabase
+        .from('bookmarks')
+        .select('id, app_id, game, created_at')
+        .eq('user_email', email)
+        .order('created_at', { ascending: false });
+      if (error) throw error;
+      setBookmarks(
+        (data || []).map((row) => ({
+          id: row.id,
+          key: String(row.app_id),
+          savedAt: row.created_at,
+          game: row.game || {}
+        }))
+      );
+    } catch (err) {
+      console.error('Gagal memuat bookmark:', err);
+      setBookmarks([]);
+      setBookmarkError('Bookmark gagal dimuat. Pastikan tabel "bookmarks" sudah dibuat di Supabase.');
+    } finally {
+      setIsLoadingBookmarks(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isLoggedIn && userEmail) {
+      fetchBookmarks(userEmail);
+    } else {
+      setBookmarks([]);
+      setBookmarkError('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoggedIn, userEmail]);
+
+  const isBookmarked = (game) => {
+    const key = bookmarkKey(game);
+    return !!key && bookmarks.some((b) => b.key === key);
+  };
+
+  const toggleBookmark = async (game) => {
+    const key = bookmarkKey(game);
+    if (!isLoggedIn || !userEmail || !key) return { success: false };
+    setBookmarkError('');
+    const existing = bookmarks.find((b) => b.key === key);
+    const previous = bookmarks;
+
+    if (existing) {
+      setBookmarks((prev) => prev.filter((b) => b.key !== key));
+      const { error } = await supabase
+        .from('bookmarks')
+        .delete()
+        .eq('user_email', userEmail)
+        .eq('app_id', key);
+      if (error) {
+        console.error('Gagal menghapus bookmark:', error);
+        setBookmarks(previous);
+        setBookmarkError('Bookmark gagal dihapus. Coba lagi.');
+        return { success: false };
+      }
+      return { success: true, bookmarked: false };
+    }
+
+    const snapshot = toBookmarkSnapshot(game);
+    const optimistic = { id: `tmp-${key}`, key, savedAt: new Date().toISOString(), game: snapshot };
+    setBookmarks((prev) => [optimistic, ...prev]);
+    const { error } = await supabase
+      .from('bookmarks')
+      .upsert([{ user_email: userEmail, app_id: key, game: snapshot }], { onConflict: 'user_email,app_id' });
+    if (error) {
+      console.error('Gagal menyimpan bookmark:', error);
+      setBookmarks(previous);
+      setBookmarkError('Bookmark gagal disimpan. Pastikan tabel "bookmarks" sudah dibuat di Supabase.');
+      return { success: false };
+    }
+    return { success: true, bookmarked: true };
+  };
+
   const login = (roleOrUser = 'developer', redirectTo = null) => {
     setIsLoggedIn(true);
     if (typeof roleOrUser === 'object') {
@@ -255,11 +317,6 @@ export function AppProvider({ children }) {
     setUserName('');
     setCurrentView('account');
     setRouteGuardFeedback('Sesi Anda telah berakhir. Silakan masuk untuk mengakses Cari Game dan Analisis Pasar.');
-  };
-
-  const updateUserName = (nextName) => {
-    const cleaned = (nextName || '').trim();
-    if (cleaned) setUserName(cleaned);
   };
 
   const addGame = async (newGame) => {
@@ -403,9 +460,6 @@ export function AppProvider({ children }) {
         setDescription,
         searchSummary,
         setSearchSummary,
-        searchHistory,
-        addSearchHistory,
-        clearSearchHistory,
         results,
         resultsMeta,
         isLoadingResults,
@@ -417,9 +471,14 @@ export function AppProvider({ children }) {
         setRole,
         userEmail,
         userName,
-        updateUserName,
         login,
         logout,
+        bookmarks,
+        isLoadingBookmarks,
+        bookmarkError,
+        fetchBookmarks,
+        isBookmarked,
+        toggleBookmark,
         routeGuardFeedback,
         setRouteGuardFeedback,
         games,

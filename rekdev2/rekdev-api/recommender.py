@@ -339,7 +339,7 @@ class Engine:
             return {"results": [], "meta": meta}
 
         sim_c = sims[idx]
-        sim_rel = sim_c / sim_c.max()  # relatif terhadap kandidat terbaik, skala 0-1
+        sim_rel = sim_c / sim_c.max()  
         final = (
             s.w_sim * sim_rel
             + s.w_quality * self.df["_quality"].to_numpy()[idx]

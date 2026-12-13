@@ -1,3 +1,4 @@
+// Ini buat manggil API intinya buat hubungin sama PHyton nya
 const API_URL = (import.meta.env.VITE_REC_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 
 const TIMEOUT_MS = 20000;

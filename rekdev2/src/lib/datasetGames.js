@@ -1,11 +1,11 @@
 import { supabase } from './supabase';
 
-// Tabel dataset terbaru di Supabase (nama persis, huruf besar/kecil berpengaruh)
+// Tabel dataset  di Supabase 
 export const DATASET_TABLE = 'DatasetGamessteamAman';
 
 const normKey = (k) => String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
 
-// Kandidat nama kolom (sudah dinormalisasi: huruf kecil, tanpa spasi/underscore)
+// Kandidat nama kolom 
 const CANDIDATES = {
   id: ['appid', 'id'],
   name: ['name', 'title', 'gamename'],
