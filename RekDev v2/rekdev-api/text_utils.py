@@ -112,6 +112,26 @@ def short_text(value, limit=220) -> str:
     return cut.rstrip(" ,.;:") + "…"
 
 
+def plain_text(value, limit: int = 4000) -> str:
+    """[v3.1.1] Ambil teks deskripsi lengkap yang bersih dari HTML untuk halaman Detail Game.
+
+    Cara kerja:
+    - Berbeda dengan `short_text()` yang memotong di 220 karakter untuk ringkasan kartu,
+      `plain_text()` hanya meng-unescape entitas HTML, membuang tag HTML, dan merapikan spasi.
+    - Batas aman `limit=4000` hanya memotong entri ekstrem (>4000 karakter) agar respons
+      JSON tetap ringan dan cepat.
+    """
+    if value is None or (isinstance(value, float) and value != value):
+        return ""
+    s = unescape(str(value))
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    if limit and len(s) > limit:
+        cut = s[:limit].rsplit(" ", 1)[0]
+        return cut.rstrip(" ,.;:") + "…"
+    return s
+
+
 # ---------------------------------------------------------------------------
 # Soup (dipakai bila tabel tidak punya kolom 'soup' dari Colab)
 # ---------------------------------------------------------------------------
@@ -128,3 +148,77 @@ def build_soup(tags, genres, categories, about, stop=None) -> str:
     about_tok = clean_text(about, stop=stop if stop is not None else get_stopwords())
     soup = (tags_tok + " ") * 3 + (genres_tok + " ") * 2 + cats_tok + " " + about_tok
     return re.sub(r"\s+", " ", soup).strip()
+
+
+# ---------------------------------------------------------------------------
+# [v3.1.1] Deteksi bahasa deskripsi (menyaring teks Kanji / CJK / non-Latin)
+# ---------------------------------------------------------------------------
+# Pola karakter CJK: Hiragana/Katakana (\u3040-\u30ff), Kanji/Hanzi (\u4e00-\u9fff),
+# serta Hangul (\uac00-\ud7af). Dipakai untuk mendeteksi teks deskripsi yang
+# tampilannya masih mengandung huruf non-Latin di bagian awal kartu hasil.
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]")
+
+
+# [LAMA - sebelum v3.1.1 optimasi fast-path]
+# def is_english_text(value, min_latin_ratio: float = 0.75, min_words: int = 3, head_chars: int = 240) -> bool:
+#     ...
+def is_english_text(
+    value,
+    min_latin_ratio: float = 0.75,
+    min_words: int = 3,
+    head_chars: int = 240,
+    cleaned_text: str = None,
+) -> bool:
+    """[v3.1.1] Cek apakah deskripsi layak berbahasa Inggris (bukan Kanji / non-Latin).
+
+    Cara kerja:
+    1. Jika `cleaned_text` sudah dihitung sebelumnya oleh Engine, pakai ulang agar tidak
+       menjalankan `clean_text()` dua kali pada puluhan ribu baris.
+    2. Fast-path C (`raw.isascii()`): bila seluruh karakter murni ASCII, otomatis bebas dari
+       Kanji/Cyrillic/non-Latin sehingga tidak perlu menghitung rasio huruf satu per satu.
+    3. Jika ada karakter non-ASCII: bersihkan HTML/URL, pastikan cuplikan awal `head_chars`
+       tidak memuat CJK/Kanji, dan pastikan rasio huruf Latin (a-z) >= `min_latin_ratio`.
+    4. Pastikan jumlah kata bersih >= `min_words` agar teks kosong/simbol saja ditolak.
+    """
+    if value is None or (isinstance(value, float) and value != value):
+        return False
+
+    raw = str(value).strip()
+    if not raw:
+        return False
+
+    # Pakai ulang hasil clean_text bila sudah tersedia untuk menghemat waktu startup
+    if cleaned_text is not None:
+        if len(cleaned_text.split()) < min_words:
+            return False
+    else:
+        cleaned = clean_text(raw, stop=get_stopwords())
+        if len(cleaned.split()) < min_words:
+            return False
+
+    # Fast-path: teks murni ASCII tidak mungkin mengandung huruf Kanji atau non-Latin
+    if raw.isascii():
+        return True
+
+    plain = unescape(raw)
+    plain = re.sub(r"<[^>]+>", " ", plain)
+    plain = re.sub(r"http\S+|www\.\S+", " ", plain)
+    plain = re.sub(r"\s+", " ", plain).strip()
+    if not plain:
+        return False
+
+    # Cek cuplikan awal yang tampil di kartu ringkasan (mencegah game dwibahasa
+    # yang paragraf pembukanya Kanji lalu di bawahnya baru bahasa Inggris).
+    if _CJK_RE.search(plain[:head_chars]):
+        return False
+
+    if plain.isascii():
+        return True
+
+    # [LAMA - sebelum v3.1.1 optimasi]: iterasi huruf di-skip untuk string ASCII dan hanya
+    # dijalankan pada baris yang memang mengandung karakter non-ASCII.
+    alpha_all = [c for c in plain if c.isalpha()]
+    if not alpha_all:
+        return False
+    latin_count = sum(1 for c in alpha_all if "a" <= c.lower() <= "z")
+    return (latin_count / len(alpha_all)) >= min_latin_ratio

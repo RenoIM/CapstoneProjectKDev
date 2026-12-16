@@ -221,9 +221,25 @@ export function Topbar() {
             <button
               type="button"
               className="topbar-crumb-link"
-              onClick={() => navigateTo(detailSource === 'results' ? 'results' : 'library')}
+              onClick={() => {
+                if (detailSource === 'results') {
+                  navigateTo('results');
+                } else if (detailSource === 'search') {
+                  navigateTo('search');
+                } else if (detailSource === 'account') {
+                  navigateTo('account', { accountSection: 'bookmarks' });
+                } else {
+                  navigateTo('library');
+                }
+              }}
             >
-              {detailSource === 'results' ? 'Hasil rekomendasi' : 'Jelajah game'}
+              {detailSource === 'results'
+                ? 'Hasil rekomendasi'
+                : detailSource === 'search'
+                ? 'Cari game'
+                : detailSource === 'account'
+                ? 'Akun & Profil'
+                : 'Jelajah game'}
             </button>
             <span className="topbar-crumb-slash">/</span>
             <strong className="topbar-crumb-current truncate max-w-[180px]">

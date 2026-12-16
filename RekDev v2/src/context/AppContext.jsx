@@ -37,11 +37,49 @@ const mapFromSupabase = (row) => {
   };
 };
 
+export function getGameAppId(game) {
+  if (!game) return '';
+  const raw = game.appId ?? game.app_id ?? game.id;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    return String(raw).trim();
+  }
+  const fallback = game.title || game.name;
+  return fallback ? String(fallback).trim() : '';
+}
+
+const normalizeGameForBookmark = (game, appId) => {
+  const title = game.title || game.name || 'Untitled Game';
+  const cleaned = {
+    ...game,
+    id: game.id ?? appId,
+    appId: game.appId ?? game.app_id ?? appId,
+    title,
+    name: game.name || title
+  };
+  return JSON.parse(JSON.stringify(cleaned));
+};
+
+const dedupeBookmarks = (rows) => {
+  const seen = new Set();
+  const list = [];
+  for (const row of rows || []) {
+    const key = String(row?.app_id ?? getGameAppId(row?.game) ?? row?.id ?? '');
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    list.push({
+      ...row,
+      app_id: key
+    });
+  }
+  return list;
+};
+
 export function AppProvider({ children }) {
   // Navigation - default to 'account' for unauthenticated visitors
   const [currentView, setCurrentView] = useState('account');
   const [detailSource, setDetailSource] = useState('results');
   const [selectedGame, setSelectedGame] = useState(null);
+  const [accountSection, setAccountSection] = useState('profile');
 
   useEffect(() => {
     document.documentElement.removeAttribute('data-theme');
@@ -54,7 +92,7 @@ export function AppProvider({ children }) {
   const [description, setDescription] = useState('');
   const [searchSummary, setSearchSummary] = useState('');
 
-  // Riwayat Riset Ide Game (disimpan ke localStorage untuk diakses dari Topbar)
+  // Riwayat Riset 
   const [searchHistory, setSearchHistory] = useState(() => {
     try {
       const saved = localStorage.getItem('rekdev_search_history');
@@ -99,11 +137,26 @@ export function AppProvider({ children }) {
   const [userName, setUserName] = useState('');
   const [routeGuardFeedback, setRouteGuardFeedback] = useState('');
 
+  // Bookmarks State (tersinkron dengan tabel `bookmarks` di Supabase)
+  const [bookmarks, setBookmarks] = useState([]);
+  const [isLoadingBookmarks, setIsLoadingBookmarks] = useState(false);
+  const [bookmarksError, setBookmarksError] = useState('');
+  const [togglingBookmarkIds, setTogglingBookmarkIds] = useState([]);
+
+  // Saved Concepts State untuk Analisis Pasar v3.2 (tersinkron dengan tabel `saved_concepts` di Supabase)
+  const [savedConcepts, setSavedConcepts] = useState([]);
+  const [isLoadingConcepts, setIsLoadingConcepts] = useState(false);
+  const [isSavingConcept, setIsSavingConcept] = useState(false);
+  const [conceptsNotice, setConceptsNotice] = useState('');
+  const [selectedConceptId, setSelectedConceptId] = useState('');
+  const [activeMarketConcept, setActiveMarketConcept] = useState(null);
+
   // Recommendation State (hasil dari API TF-IDF + Cosine Similarity)
   const [results, setResults] = useState([]);
   const [resultsMeta, setResultsMeta] = useState(null);
   const [isLoadingResults, setIsLoadingResults] = useState(false);
   const [resultsError, setResultsError] = useState('');
+  const [activeQuery, setActiveQuery] = useState(null);
   const lastQueryRef = useRef(null);
   const requestIdRef = useRef(0);
 
@@ -167,9 +220,459 @@ export function AppProvider({ children }) {
     fetchLogs();
   }, []);
 
+  const fetchBookmarks = async (emailOverride) => {
+    const targetEmail = (emailOverride ?? userEmail ?? '').trim().toLowerCase();
+    if ((!isLoggedIn && !emailOverride) || !targetEmail) {
+      setBookmarks([]);
+      setBookmarksError('');
+      return [];
+    }
+
+    const storageKey = `rekdev_bookmarks_${targetEmail}`;
+    setIsLoadingBookmarks(true);
+    setBookmarksError('');
+
+    try {
+      const { data, error } = await supabase
+        .from('bookmarks')
+        .select('*')
+        .eq('user_email', targetEmail)
+        .order('created_at', { ascending: false });
+
+      if (error) throw error;
+
+      const deduped = dedupeBookmarks(data || []);
+      setBookmarks(deduped);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(deduped));
+      } catch {
+        /* abaikan batas kuota storage lokal */
+      }
+      return deduped;
+    } catch (err) {
+      console.error('Gagal memuat bookmark dari Supabase:', err);
+      try {
+        const cached = localStorage.getItem(storageKey);
+        if (cached) {
+          setBookmarks(dedupeBookmarks(JSON.parse(cached)));
+        }
+      } catch {
+        /* abaikan cache rusak */
+      }
+      setBookmarksError(err?.message || 'Gagal memuat daftar bookmark.');
+      return [];
+    } finally {
+      setIsLoadingBookmarks(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isLoggedIn && userEmail) {
+      fetchBookmarks(userEmail);
+      fetchConcepts(userEmail);
+    } else {
+      setBookmarks([]);
+      setBookmarksError('');
+      setSavedConcepts([]);
+      setConceptsNotice('');
+      setSelectedConceptId('');
+      setActiveMarketConcept(null);
+    }
+  }, [isLoggedIn, userEmail]);
+
+  const buildConceptTitle = ({ title, genres, tags, description }) => {
+    const clean = (title || '').trim();
+    if (clean) return clean.slice(0, 80);
+    const g = Array.isArray(genres) && genres.length ? genres.slice(0, 2).join(' + ') : '';
+    const t = Array.isArray(tags) && tags.length ? tags[0] : '';
+    const d = (description || '').trim();
+    if (g && t) return `${g} · ${t}`;
+    if (g) return g;
+    if (d) return d.slice(0, 42) + (d.length > 42 ? '…' : '');
+    return 'Konsep Game Baru';
+  };
+
+  const fetchConcepts = async (emailOverride) => {
+    const targetEmail = (emailOverride ?? userEmail ?? '').trim().toLowerCase();
+    if ((!isLoggedIn && !emailOverride) || !targetEmail) {
+      setSavedConcepts([]);
+      setConceptsNotice('');
+      return [];
+    }
+
+    const storageKey = `rekdev_concepts_${targetEmail}`;
+    setIsLoadingConcepts(true);
+    setConceptsNotice('');
+
+    try {
+      const { data, error } = await supabase
+        .from('saved_concepts')
+        .select('*')
+        .eq('user_email', targetEmail)
+        .order('created_at', { ascending: false });
+
+      if (error) throw error;
+
+      const list = Array.isArray(data) ? data : [];
+      setSavedConcepts(list);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(list));
+      } catch {
+        /* abaikan */
+      }
+      return list;
+    } catch (err) {
+      console.warn('Gagal memuat konsep dari Supabase:', err);
+      const isMissingTable =
+        err?.code === 'PGRST205' ||
+        err?.code === '42P01' ||
+        String(err?.message || '').toLowerCase().includes('saved_concepts');
+
+      try {
+        const cached = localStorage.getItem(storageKey);
+        if (cached) {
+          setSavedConcepts(JSON.parse(cached));
+        }
+      } catch {
+        /* abaikan */
+      }
+      setConceptsNotice(
+        isMissingTable
+          ? 'Tabel `saved_concepts` belum dibuat di Supabase — konsep sementara tersimpan lokal di browser sampai skrip SQL dijalankan.'
+          : err?.message || 'Gagal memuat konsep tersimpan dari Supabase.'
+      );
+      return [];
+    } finally {
+      setIsLoadingConcepts(false);
+    }
+  };
+
+  const saveConcept = async ({ title = '', genres = [], tags = [], description = '' }) => {
+    if (!isLoggedIn || !userEmail) {
+      return { success: false, requiresAuth: true };
+    }
+
+    const cleanGenres = Array.isArray(genres) ? genres.filter(Boolean) : [];
+    const cleanTags = Array.isArray(tags) ? tags.filter(Boolean) : [];
+    const cleanDesc = (description || '').trim();
+    if (cleanGenres.length === 0 && cleanTags.length === 0 && cleanDesc.length < 3) {
+      return { success: false, error: 'Isi minimal satu genre, tag, atau deskripsi ide terlebih dahulu.' };
+    }
+
+    const normalizedEmail = userEmail.trim().toLowerCase();
+    const storageKey = `rekdev_concepts_${normalizedEmail}`;
+    const resolvedTitle = buildConceptTitle({
+      title,
+      genres: cleanGenres,
+      tags: cleanTags,
+      description: cleanDesc
+    });
+
+    setIsSavingConcept(true);
+    setConceptsNotice('');
+
+    try {
+      const { data, error } = await supabase
+        .from('saved_concepts')
+        .insert([
+          {
+            user_email: normalizedEmail,
+            title: resolvedTitle,
+            genres: cleanGenres,
+            tags: cleanTags,
+            description: cleanDesc
+          }
+        ])
+        .select();
+
+      if (error) throw error;
+
+      const inserted =
+        Array.isArray(data) && data[0]
+          ? data[0]
+          : {
+              id: `local-${Date.now()}`,
+              user_email: normalizedEmail,
+              title: resolvedTitle,
+              genres: cleanGenres,
+              tags: cleanTags,
+              description: cleanDesc,
+              created_at: new Date().toISOString()
+            };
+
+      setSavedConcepts((prev) => {
+        const next = [inserted, ...prev];
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(next));
+        } catch {
+          /* abaikan */
+        }
+        return next;
+      });
+      setSelectedConceptId(String(inserted.id));
+      setActiveMarketConcept({
+        id: inserted.id,
+        title: inserted.title,
+        genres: inserted.genres || [],
+        tags: inserted.tags || [],
+        description: inserted.description || ''
+      });
+      return { success: true, concept: inserted, localOnly: false };
+    } catch (err) {
+      console.warn('Gagal menyimpan konsep ke Supabase:', err);
+      const isMissingTable =
+        err?.code === 'PGRST205' ||
+        err?.code === '42P01' ||
+        String(err?.message || '').toLowerCase().includes('saved_concepts');
+
+      if (isMissingTable) {
+        const localItem = {
+          id: `local-${Date.now()}`,
+          user_email: normalizedEmail,
+          title: resolvedTitle,
+          genres: cleanGenres,
+          tags: cleanTags,
+          description: cleanDesc,
+          created_at: new Date().toISOString(),
+          _localOnly: true
+        };
+        setSavedConcepts((prev) => {
+          const next = [localItem, ...prev];
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(next));
+          } catch {
+            /* abaikan */
+          }
+          return next;
+        });
+        setSelectedConceptId(String(localItem.id));
+        setActiveMarketConcept({
+          id: localItem.id,
+          title: localItem.title,
+          genres: localItem.genres,
+          tags: localItem.tags,
+          description: localItem.description
+        });
+        setConceptsNotice(
+          'Tabel `saved_concepts` belum dibuat di Supabase — konsep disimpan sementara di browser. Jalankan `rekdev-api/supabase_saved_concepts.sql` di Supabase SQL Editor untuk sinkronisasi database.'
+        );
+        return { success: true, concept: localItem, localOnly: true };
+      }
+
+      return { success: false, error: err?.message || 'Gagal menyimpan konsep ke Supabase.' };
+    } finally {
+      setIsSavingConcept(false);
+    }
+  };
+
+  const deleteConcept = async (conceptId) => {
+    if (!isLoggedIn || !userEmail) {
+      return { success: false, requiresAuth: true };
+    }
+
+    const idStr = String(conceptId ?? '');
+    if (!idStr) return { success: false, error: 'Konsep tidak ditemukan.' };
+
+    const normalizedEmail = userEmail.trim().toLowerCase();
+    const storageKey = `rekdev_concepts_${normalizedEmail}`;
+    const isLocalOnly = idStr.startsWith('local-');
+
+    try {
+      if (!isLocalOnly) {
+        const { error } = await supabase
+          .from('saved_concepts')
+          .delete()
+          .eq('user_email', normalizedEmail)
+          .eq('id', conceptId);
+
+        if (error) throw error;
+      }
+
+      setSavedConcepts((prev) => {
+        const next = prev.filter((c) => String(c.id) !== idStr);
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(next));
+        } catch {
+          /* abaikan */
+        }
+        return next;
+      });
+
+      if (String(selectedConceptId) === idStr) {
+        setSelectedConceptId('');
+      }
+      return { success: true };
+    } catch (err) {
+      console.error('Gagal menghapus konsep:', err);
+      return { success: false, error: err?.message || 'Gagal menghapus konsep.' };
+    }
+  };
+
+  const isBookmarked = (game) => {
+    const appId = getGameAppId(game);
+    if (!appId) return false;
+    return bookmarks.some((b) => String(b.app_id) === appId);
+  };
+
+  const isBookmarkPending = (game) => {
+    const appId = getGameAppId(game);
+    return Boolean(appId && togglingBookmarkIds.includes(appId));
+  };
+
+  const toggleBookmark = async (game) => {
+    if (!isLoggedIn || !userEmail) {
+      return { success: false, requiresAuth: true };
+    }
+
+    const appId = getGameAppId(game);
+    if (!appId) {
+      return { success: false, error: 'ID game tidak valid untuk disimpan ke bookmark.' };
+    }
+
+    if (togglingBookmarkIds.includes(appId)) {
+      return { success: false, pending: true };
+    }
+
+    const normalizedEmail = userEmail.trim().toLowerCase();
+    const storageKey = `rekdev_bookmarks_${normalizedEmail}`;
+    const alreadySaved = bookmarks.some((b) => String(b.app_id) === appId);
+
+    setTogglingBookmarkIds((prev) => [...prev, appId]);
+    setBookmarksError('');
+
+    try {
+      if (alreadySaved) {
+        const { error } = await supabase
+          .from('bookmarks')
+          .delete()
+          .eq('user_email', normalizedEmail)
+          .eq('app_id', appId);
+
+        if (error) throw error;
+
+        setBookmarks((prev) => {
+          const next = prev.filter((b) => String(b.app_id) !== appId);
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(next));
+          } catch {
+            /* abaikan */
+          }
+          return next;
+        });
+
+        return { success: true, bookmarked: false };
+      }
+
+      const gameSnapshot = normalizeGameForBookmark(game, appId);
+      const { data, error } = await supabase
+        .from('bookmarks')
+        .insert([
+          {
+            user_email: normalizedEmail,
+            app_id: appId,
+            game: gameSnapshot
+          }
+        ])
+        .select();
+
+      if (error) {
+        if (error.code === '23505') {
+          await fetchBookmarks(normalizedEmail);
+          return { success: true, bookmarked: true };
+        }
+        throw error;
+      }
+
+      const inserted =
+        Array.isArray(data) && data[0]
+          ? data[0]
+          : {
+              id: Date.now(),
+              user_email: normalizedEmail,
+              app_id: appId,
+              game: gameSnapshot,
+              created_at: new Date().toISOString()
+            };
+
+      setBookmarks((prev) => {
+        const next = dedupeBookmarks([inserted, ...prev]);
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(next));
+        } catch {
+          /* abaikan */
+        }
+        return next;
+      });
+
+      return { success: true, bookmarked: true };
+    } catch (err) {
+      console.error('Gagal memperbarui bookmark:', err);
+      return {
+        success: false,
+        error: err?.message || 'Gagal memperbarui bookmark di database.'
+      };
+    } finally {
+      setTogglingBookmarkIds((prev) => prev.filter((id) => id !== appId));
+    }
+  };
+
+  const removeBookmark = async (bookmarkOrAppId) => {
+    if (!isLoggedIn || !userEmail) {
+      return { success: false, requiresAuth: true };
+    }
+
+    const appId =
+      typeof bookmarkOrAppId === 'object'
+        ? String(bookmarkOrAppId?.app_id ?? getGameAppId(bookmarkOrAppId?.game) ?? '')
+        : String(bookmarkOrAppId || '');
+    const rowId = typeof bookmarkOrAppId === 'object' ? bookmarkOrAppId?.id : null;
+    const key = appId || String(rowId || '');
+    if (!key) {
+      return { success: false, error: 'Bookmark tidak ditemukan.' };
+    }
+
+    if (togglingBookmarkIds.includes(key)) {
+      return { success: false, pending: true };
+    }
+
+    const normalizedEmail = userEmail.trim().toLowerCase();
+    const storageKey = `rekdev_bookmarks_${normalizedEmail}`;
+    setTogglingBookmarkIds((prev) => [...prev, key]);
+    setBookmarksError('');
+
+    try {
+      let query = supabase.from('bookmarks').delete().eq('user_email', normalizedEmail);
+      query = appId ? query.eq('app_id', appId) : query.eq('id', rowId);
+
+      const { error } = await query;
+      if (error) throw error;
+
+      setBookmarks((prev) => {
+        const next = prev.filter((b) =>
+          appId ? String(b.app_id) !== appId : b.id !== rowId
+        );
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(next));
+        } catch {
+          /* abaikan */
+        }
+        return next;
+      });
+
+      return { success: true };
+    } catch (err) {
+      console.error('Gagal menghapus bookmark:', err);
+      setBookmarksError(err?.message || 'Gagal menghapus bookmark.');
+      return { success: false, error: err?.message || 'Gagal menghapus bookmark.' };
+    } finally {
+      setTogglingBookmarkIds((prev) => prev.filter((id) => id !== key));
+    }
+  };
+
   // Minta rekomendasi ke API. Dipanggil dari halaman Cari Game.
   const runRecommendation = async (query) => {
     lastQueryRef.current = query;
+    setActiveQuery(query);
     const requestId = ++requestIdRef.current; // jawaban lama diabaikan bila ada pencarian baru
     setIsLoadingResults(true);
     setResultsError('');
@@ -225,6 +728,9 @@ export function AppProvider({ children }) {
     if (options.source) {
       setDetailSource(options.source);
     }
+    if (options.accountSection) {
+      setAccountSection(options.accountSection);
+    }
     setCurrentView(view);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -253,6 +759,13 @@ export function AppProvider({ children }) {
     setRole('developer');
     setUserEmail('');
     setUserName('');
+    setBookmarks([]);
+    setBookmarksError('');
+    setSavedConcepts([]);
+    setConceptsNotice('');
+    setSelectedConceptId('');
+    setActiveMarketConcept(null);
+    setAccountSection('profile');
     setCurrentView('account');
     setRouteGuardFeedback('Sesi Anda telah berakhir. Silakan masuk untuk mengakses Cari Game dan Analisis Pasar.');
   };
@@ -395,6 +908,8 @@ export function AppProvider({ children }) {
         detailSource,
         selectedGame,
         setSelectedGame,
+        accountSection,
+        setAccountSection,
         selectedGenres,
         setSelectedGenres,
         selectedTags,
@@ -408,6 +923,7 @@ export function AppProvider({ children }) {
         clearSearchHistory,
         results,
         resultsMeta,
+        activeQuery,
         isLoadingResults,
         resultsError,
         runRecommendation,
@@ -430,7 +946,26 @@ export function AppProvider({ children }) {
         fetchLogs,
         addGame,
         updateGame,
-        deleteGame
+        deleteGame,
+        bookmarks,
+        isLoadingBookmarks,
+        bookmarksError,
+        fetchBookmarks,
+        isBookmarked,
+        isBookmarkPending,
+        toggleBookmark,
+        removeBookmark,
+        savedConcepts,
+        isLoadingConcepts,
+        isSavingConcept,
+        conceptsNotice,
+        selectedConceptId,
+        setSelectedConceptId,
+        activeMarketConcept,
+        setActiveMarketConcept,
+        fetchConcepts,
+        saveConcept,
+        deleteConcept
       }}
     >
       {children}

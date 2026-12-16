@@ -3,23 +3,45 @@ import { useApp } from '../../context/AppContext';
 import { Icon } from '../Icons';
 
 export function DetailView() {
-  const { navigateTo, selectedGame, detailSource } = useApp();
+  const {
+    navigateTo,
+    selectedGame,
+    detailSource,
+    isLoggedIn,
+    setRouteGuardFeedback,
+    isBookmarked,
+    isBookmarkPending,
+    toggleBookmark
+  } = useApp();
   const [imageFailed, setImageFailed] = useState(false);
+  const [bookmarkFeedback, setBookmarkFeedback] = useState({ type: '', text: '' });
 
   useEffect(() => {
     setImageFailed(false);
-  }, [selectedGame?.id, selectedGame?.headerImage]);
+    setBookmarkFeedback({ type: '', text: '' });
+  }, [selectedGame?.id, selectedGame?.appId, selectedGame?.headerImage]);
 
   const isFromLibrary = detailSource === 'library';
   const isFromSearch = detailSource === 'search';
+  const isFromAccount = detailSource === 'account';
   const backLabel = isFromLibrary
     ? 'Kembali ke Jelajah Game'
     : isFromSearch
     ? 'Kembali ke Cari Game'
+    : isFromAccount
+    ? 'Kembali ke Akun'
     : 'Kembali ke hasil';
 
   const handleBack = () => {
-    navigateTo(isFromLibrary ? 'library' : isFromSearch ? 'search' : 'results');
+    if (isFromLibrary) {
+      navigateTo('library');
+    } else if (isFromSearch) {
+      navigateTo('search');
+    } else if (isFromAccount) {
+      navigateTo('account', { accountSection: 'bookmarks' });
+    } else {
+      navigateTo('results');
+    }
   };
 
   if (!selectedGame) {
@@ -49,8 +71,46 @@ export function DetailView() {
 
   // Data nyata dari API: hasil rekomendasi ('recommender') atau katalog ('catalog').
   const isRealData = selectedGame.source === 'recommender' || selectedGame.source === 'catalog';
-  const isDemoLibrary = isFromLibrary && !isRealData;
+  const isDemoLibrary = (isFromLibrary || isFromAccount) && !isRealData;
   const showHeaderImage = Boolean(isRealData && selectedGame.headerImage && !imageFailed);
+
+  const bookmarked = isBookmarked(selectedGame);
+  const bookmarkPending = isBookmarkPending(selectedGame);
+
+  const handleBookmarkToggle = async () => {
+    if (!isLoggedIn) {
+      navigateTo('account');
+      setRouteGuardFeedback(
+        'Silakan masuk terlebih dahulu untuk menyimpan bookmark game ke akun Anda.'
+      );
+      return;
+    }
+
+    setBookmarkFeedback({ type: '', text: '' });
+    const res = await toggleBookmark(selectedGame);
+
+    if (res.requiresAuth) {
+      navigateTo('account');
+      setRouteGuardFeedback(
+        'Silakan masuk terlebih dahulu untuk menyimpan bookmark game ke akun Anda.'
+      );
+      return;
+    }
+
+    if (!res.success) {
+      if (!res.pending && res.error) {
+        setBookmarkFeedback({ type: 'error', text: res.error });
+      }
+      return;
+    }
+
+    setBookmarkFeedback({
+      type: 'success',
+      text: res.bookmarked
+        ? 'Game berhasil dimasukkan ke bookmark.'
+        : 'Game dihapus dari bookmark.'
+    });
+  };
 
   const priceText =
     selectedGame.price === null || selectedGame.price === undefined
@@ -65,12 +125,14 @@ export function DetailView() {
 
   const scoreText = isDemoLibrary
     ? priceText
-    : selectedGame.source === 'catalog'
+    : selectedGame.source === 'catalog' || (isFromAccount && isRealData)
     ? priceText
     : `${selectedGame.score ?? selectedGame.similarity ?? 0}%`;
 
   const scoreLabel =
-    isDemoLibrary || selectedGame.source === 'catalog' ? 'harga acuan' : 'kemiripan dengan idemu';
+    isDemoLibrary || selectedGame.source === 'catalog' || (isFromAccount && isRealData)
+      ? 'harga acuan'
+      : 'kemiripan dengan idemu';
 
   const ownersText = isDemoLibrary
     ? `${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1 }).format(
@@ -109,21 +171,73 @@ export function DetailView() {
           type="button"
           className="edit-search-button back-results"
           id="back-to-results"
+          style={{ marginBottom: 0 }}
           onClick={handleBack}
         >
           <Icon name="arrow-left" /> <span>{backLabel}</span>
         </button>
 
-        <a
-          href={steamSearchUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#20251c] hover:bg-[#2b3520] border border-[#4c6036] hover:border-[#8bb647] rounded-md text-[#d7f7a6] text-[11px] font-semibold transition-all shadow-sm"
-        >
-          <span>Buka di Toko Steam</span>
-          <Icon name="external-link" width="12px" height="12px" />
-        </a>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <button
+            type="button"
+            id="bookmark-toggle-btn"
+            className={`detail-bookmark-btn ${bookmarked ? 'bookmarked' : ''}`}
+            onClick={handleBookmarkToggle}
+            disabled={bookmarkPending}
+            aria-pressed={bookmarked}
+            title={bookmarked ? 'Klik untuk menghapus dari bookmark' : 'Simpan game ini ke bookmark akun'}
+          >
+            <Icon name={bookmarked ? 'bookmark-filled' : 'bookmark'} width="13px" height="13px" />
+            <span>
+              {bookmarkPending
+                ? bookmarked
+                  ? 'Menghapus...'
+                  : 'Menyimpan...'
+                : bookmarked
+                ? 'Tersimpan di Bookmark'
+                : 'Masukan Bookmark'}
+            </span>
+          </button>
+
+          <a
+            href={steamSearchUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-2 px-3.5 py-2 bg-[#20251c] hover:bg-[#2b3520] border border-[#4c6036] hover:border-[#8bb647] rounded-md text-[#d7f7a6] text-[11px] font-semibold transition-all shadow-sm"
+          >
+            <span>Buka di Toko Steam</span>
+            <Icon name="external-link" width="12px" height="12px" />
+          </a>
+        </div>
       </div>
+
+      {bookmarkFeedback.text && (
+        <div
+          className={`detail-bookmark-feedback ${bookmarkFeedback.type}`}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="flex items-center gap-2">
+            <Icon
+              name={bookmarkFeedback.type === 'error' ? 'alert-triangle' : 'check'}
+              width="13px"
+              height="13px"
+            />
+            <span>{bookmarkFeedback.text}</span>
+          </div>
+
+          {bookmarkFeedback.type === 'success' && bookmarked && (
+            <button
+              type="button"
+              className="acc-inline-link"
+              onClick={() => navigateTo('account', { accountSection: 'bookmarks' })}
+            >
+              <span>Lihat di Akun</span>
+              <Icon name="arrow-right" width="12px" height="12px" />
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="detail-layout" id="detail-layout">
         <div className="detail-media">
@@ -214,7 +328,9 @@ export function DetailView() {
               <strong id="detail-score">{scoreText}</strong>
               <span id="detail-score-label">{scoreLabel}</span>
             </span>
-            <p id="detail-description">{selectedGame.description || 'Deskripsi belum tersedia.'}</p>
+            <p id="detail-description">
+              {selectedGame.fullDescription || selectedGame.description || 'Deskripsi belum tersedia.'}
+            </p>
           </div>
 
           <div className="detail-tags" id="detail-tags">

@@ -12,7 +12,10 @@ import pandas as pd
 import pytest
 
 from recommender import Engine, Settings, owners_label, resolve_columns
-from text_utils import as_list, build_soup, clean_text, to_token, tokens_from_list
+# [LAMA - sebelum v3.1.1]
+# from text_utils import as_list, build_soup, clean_text, to_token, tokens_from_list
+# [v3.1.1] Impor is_english_text untuk menguji filter deskripsi Kanji/non-Latin.
+from text_utils import as_list, build_soup, clean_text, is_english_text, to_token, tokens_from_list
 
 CLUSTERS = {
     "cozy": dict(
@@ -331,3 +334,130 @@ def test_owners_mid_is_parsed_from_range_when_column_missing():
     eng = Engine(df, Settings(min_df=1))
     assert eng.df["_owners_mid"].notna().all()
     assert eng.recommend(["Action"], ["Horror"], "")["results"][0]["ownersNum"] > 0
+
+
+# ---------------------------------------------------------------- [v3.1.1] tes filter Kanji & dual-channel
+def test_is_english_text_filters_cjk_and_keeps_english():
+    """[v3.1.1] Pastikan deskripsi Inggris lolos dan deskripsi Kanji/CJK ditolak."""
+    assert is_english_text("Explore a haunted subterranean kingdom with insect warriors and bosses.") is True
+    assert is_english_text("◆故事背景◆ 万年之前被封印的魔王复苏了，控制了大量的尸人。") is False
+    assert is_english_text("【日本語版】このゲームは冒険アクションです。Explore a vast dungeon with rich combat mechanics.") is False
+    assert is_english_text("") is False
+
+
+def test_non_english_kanji_games_are_excluded_from_recommendations():
+    """[v3.1.1] Pastikan game berdeskripsi Kanji tidak muncul di rekomendasi, namun tetap ada di katalog."""
+    df = make_df(per_cluster=4)
+    kanji_row = pd.DataFrame(
+        [
+            dict(
+                app_id=9999,
+                name="夜雪冰娇",
+                release_date="2023-01-01",
+                price=4.99,
+                header_image="https://img.example/9999.jpg",
+                genres="Action, Adventure",
+                tags="Action, Adventure, Singleplayer",
+                about="◆故事背景◆ 万年之前被封印的魔王复苏了，控制了大量的尸人，对人类疯狂的进攻。",
+                developers="CN Studio",
+                owners="20000 - 50000",
+                owners_mid=35000,
+                positive=900,
+                negative=50,
+            )
+        ]
+    )
+    full_df = pd.concat([df, kanji_row], ignore_index=True)
+
+    # Saat english_only_rec=True (default), game Kanji dikecualikan dari hasil rekomendasi
+    eng = Engine(full_df, Settings(min_df=1, english_only_rec=True))
+    rec_titles = [r["title"] for r in eng.recommend(["Action", "Adventure"], ["Singleplayer"], "haunted mansion ghosts", top_k=20)["results"]]
+    assert "夜雪冰娇" not in rec_titles
+    # Katalog Jelajah Game tetap mempertahankan semua baris
+    assert eng.catalog.query(q="夜雪冰娇")["total"] == 1
+
+    # Jika english_only_rec=False, baris tetap bisa ikut rekomendasi
+    eng_all = Engine(full_df, Settings(min_df=1, english_only_rec=False))
+    rec_titles_all = [r["title"] for r in eng_all.recommend(["Action", "Adventure"], ["Singleplayer"], "", top_k=20)["results"]]
+    assert "夜雪冰娇" in rec_titles_all
+
+
+def test_copypaste_snippet_achieves_high_realistic_similarity():
+    """[v3.1.1] Copas 240 karakter deskripsi game panjang + genre yang cocok harus mendapat skor >= 70%."""
+    long_about = (
+        "Forge your own path in Hallownest! An epic action adventure through a vast ruined kingdom of insects and heroes. "
+        "Explore twisting caverns, battle tainted creatures and befriend bizarre bugs in classic hand-drawn 2D style. "
+        + ("Discover ancient charms, unlock nail arts, map interconnected subterranean biomes, and uncover forgotten lore beneath Dirtmouth. " * 8)
+    )
+    df = make_df(per_cluster=4)
+    target_row = pd.DataFrame(
+        [
+            dict(
+                app_id=367520,
+                name="Hollow Knight",
+                release_date="2017-02-24",
+                price=14.99,
+                header_image="https://img.example/367520.jpg",
+                genres="Action, Adventure, Indie",
+                tags="Metroidvania, Souls-like, Platformer, 2D, Atmospheric, Exploration, Difficult, Singleplayer, Great Soundtrack, Hand-drawn",
+                categories="Single-player, Steam Achievements, Full controller support, Family Sharing",
+                about=long_about,
+                developers="Team Cherry",
+                owners="5000000 - 10000000",
+                owners_mid=7500000,
+                positive=400000,
+                negative=12000,
+            )
+        ]
+    )
+    full_df = pd.concat([df, target_row], ignore_index=True)
+    eng = Engine(full_df, Settings(min_df=1))
+    res = eng.recommend(["Action", "Adventure", "Indie"], ["Singleplayer"], long_about[:240], top_k=5)["results"]
+    assert res[0]["title"] == "Hollow Knight"
+    assert res[0]["similarity"] >= 70
+    # [v3.1.1] Pastikan fullDescription tidak terpotong di 220 karakter seperti description kartu
+    assert len(res[0]["description"]) <= 225
+    assert len(res[0]["fullDescription"]) > 400
+    assert "<" not in res[0]["fullDescription"]
+
+
+# ---------------------------------------------------------------- [v3.2] tes analisis pasar berbasis konsep
+def test_analyze_market_returns_density_pricing_demand_and_insights(engine):
+    """[v3.2] Pastikan analyze_market() mengembalikan kepadatan, estimasi harga USD, potensi niche, dan alasan kemiripan."""
+    out = engine.analyze_market(
+        genres=["Simulation"],
+        tags=["Cozy", "Crafting"],
+        description="build a small garden on a distant planet and grow plants",
+    )
+    json.dumps(out)
+    assert out["available"] is True
+    assert out["density"]["level"] in ("sepi", "sedang", "padat")
+    assert out["density"]["badge"] in ("OPTIMAL", "BAIK", "WASPADA")
+    assert out["density"]["similar_count"] >= 0
+    assert out["pricing"]["currency"] == "USD"
+    assert len(out["pricing"]["price_tiers"]) == 5
+    assert out["pricing"]["range_low"] is not None
+    assert out["pricing"]["recommended_low"] is not None
+    assert out["demand"]["avg_owners"] > 0
+    assert len(out["niche_insights"]["similarity_reasons"]) > 0
+    assert out["niche_insights"]["similarity_reasons"][0]["reason"]
+
+
+def test_analyze_market_handles_unknown_terms_and_missing_optional_columns():
+    """[v3.2] Pastikan analyze_market() tidak crash bila istilah tidak dikenal atau kolom opsional absen."""
+    df = pd.DataFrame(
+        {
+            "name": ["Alpha", "Beta"],
+            "soup": ["action fast shooter arena", "strategy turn tactics squad"],
+        }
+    )
+    eng = Engine(df, Settings(min_df=1))
+    empty_out = eng.analyze_market([], ["TagTidakAda"], "")
+    assert empty_out["available"] is False
+    assert empty_out["meta"]["reason"] == "no_known_terms"
+
+    ok_out = eng.analyze_market([], [], "fast shooter arena")
+    json.dumps(ok_out)
+    assert ok_out["available"] is True
+    assert ok_out["pricing"]["range_low"] is None
+    assert ok_out["demand"]["yearly_trends"] == []

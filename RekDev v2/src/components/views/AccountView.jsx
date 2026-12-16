@@ -3,12 +3,41 @@ import { useApp } from '../../context/AppContext';
 import { Icon } from '../Icons';
 import { supabase } from '../../lib/supabase';
 import { hashPassword } from '../../utils/crypto';
+import { formatPrice } from '../../lib/catalog';
 
 const FEEDBACK_TYPE_LABELS = {
   suggestion: 'Saran Fitur',
   issue: 'Lapor Isu',
   general: 'Ulasan'
 };
+
+function BookmarkThumb({ game, title }) {
+  const [imageFailed, setImageFailed] = useState(false);
+
+  useEffect(() => {
+    setImageFailed(false);
+  }, [game?.headerImage]);
+
+  const showImage = Boolean(game?.headerImage) && !imageFailed;
+
+  return (
+    <div className={`acc-bookmark-thumb ${game?.artClass || 'game-art-one'}`}>
+      {showImage ? (
+        <img
+          src={game.headerImage}
+          alt={title}
+          loading="lazy"
+          onError={() => setImageFailed(true)}
+        />
+      ) : (
+        <div className="acc-bookmark-thumb-fallback">
+          <Icon name={game?.artIcon || 'sparkle'} width="20px" height="20px" />
+          <span>{title.slice(0, 14)}</span>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function formatShortDate(iso) {
   if (!iso) return '-';
@@ -37,11 +66,19 @@ export function AccountView() {
     setSelectedGenres,
     setSelectedTags,
     setDescription,
-    setSearchSummary
+    setSearchSummary,
+    accountSection,
+    setAccountSection,
+    bookmarks,
+    isLoadingBookmarks,
+    bookmarksError,
+    fetchBookmarks,
+    removeBookmark,
+    isBookmarkPending
   } = useApp();
 
   const [activePanel, setActivePanel] = useState('login');
-  const [accountSection, setAccountSection] = useState('profile');
+  const [bookmarkSearch, setBookmarkSearch] = useState('');
 
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
@@ -172,6 +209,39 @@ export function AccountView() {
     });
     return best;
   }, [combinedHistory]);
+
+  const filteredBookmarks = useMemo(() => {
+    const q = bookmarkSearch.trim().toLowerCase();
+    if (!q) return bookmarks;
+    return bookmarks.filter((bm) => {
+      const game = bm?.game || {};
+      const title = (game.title || game.name || '').toLowerCase();
+      const developer = (game.developer || '').toLowerCase();
+      const genres = Array.isArray(game.genres) ? game.genres.join(' ').toLowerCase() : '';
+      const tags = Array.isArray(game.tags) ? game.tags.join(' ').toLowerCase() : '';
+      return (
+        title.includes(q) ||
+        developer.includes(q) ||
+        genres.includes(q) ||
+        tags.includes(q)
+      );
+    });
+  }, [bookmarks, bookmarkSearch]);
+
+  const handleOpenBookmarkedGame = (bm) => {
+    const game = bm?.game || {};
+    navigateTo('detail', {
+      game: {
+        ...game,
+        id: game.id ?? bm.app_id,
+        appId: game.appId ?? bm.app_id,
+        title: game.title || game.name || 'Untitled Game',
+        name: game.name || game.title || 'Untitled Game',
+        source: game.source || 'catalog'
+      },
+      source: 'account'
+    });
+  };
 
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
@@ -436,6 +506,16 @@ export function AccountView() {
 
               <button
                 type="button"
+                className={`acc-rail-item ${accountSection === 'bookmarks' ? 'active' : ''}`}
+                onClick={() => setAccountSection('bookmarks')}
+              >
+                <Icon name="bookmark" width="14px" height="14px" />
+                <span>Bookmark Game</span>
+                <span className="acc-rail-count">{bookmarks.length}</span>
+              </button>
+
+              <button
+                type="button"
                 className={`acc-rail-item ${accountSection === 'history' ? 'active' : ''}`}
                 onClick={() => setAccountSection('history')}
               >
@@ -587,6 +667,205 @@ export function AccountView() {
                     </button>
                   </div>
                 </form>
+              </div>
+            )}
+
+            {accountSection === 'bookmarks' && (
+              <div>
+                <div className="acc-body-head">
+                  <div>
+                    <span className="step-kicker">KOLEKSI TERSIMPAN</span>
+                    <h2>Bookmark game</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="acc-icon-refresh"
+                    onClick={() => fetchBookmarks()}
+                    disabled={isLoadingBookmarks}
+                    title="Muat ulang daftar bookmark"
+                    aria-label="Muat ulang daftar bookmark"
+                  >
+                    <Icon name="refresh" width="13px" height="13px" />
+                  </button>
+                </div>
+
+                {bookmarksError && bookmarks.length > 0 && (
+                  <p className="acc-status error" role="alert" style={{ marginBottom: 16 }}>
+                    {bookmarksError}
+                  </p>
+                )}
+
+                {bookmarks.length > 0 && (
+                  <div className="acc-bookmark-toolbar">
+                    <label className="acc-bookmark-search">
+                      <Icon name="search" width="13px" height="13px" />
+                      <input
+                        type="search"
+                        value={bookmarkSearch}
+                        onChange={(e) => setBookmarkSearch(e.target.value)}
+                        placeholder="Cari judul, genre, tag, atau developer..."
+                        aria-label="Cari game di bookmark"
+                      />
+                    </label>
+                    <span className="acc-bookmark-total">
+                      <strong>{filteredBookmarks.length}</strong> dari {bookmarks.length} game
+                    </span>
+                  </div>
+                )}
+
+                {isLoadingBookmarks && bookmarks.length === 0 ? (
+                  <p className="acc-empty">Memuat bookmark...</p>
+                ) : bookmarksError && bookmarks.length === 0 ? (
+                  <div className="acc-empty-box">
+                    <p className="acc-empty error">{bookmarksError}</p>
+                    <button
+                      type="button"
+                      className="acc-inline-link"
+                      onClick={() => fetchBookmarks()}
+                    >
+                      Coba lagi
+                    </button>
+                  </div>
+                ) : bookmarks.length === 0 ? (
+                  <div className="acc-empty-box">
+                    <p className="acc-empty">
+                      Belum ada game yang di-bookmark. Simpan referensi game dari halaman detail game untuk melihatnya di sini.
+                    </p>
+                    <div className="flex items-center gap-4 flex-wrap">
+                      <button
+                        type="button"
+                        className="acc-inline-link"
+                        onClick={() => navigateTo('library')}
+                      >
+                        Jelajahi game <Icon name="arrow-right" width="12px" height="12px" />
+                      </button>
+                      <button
+                        type="button"
+                        className="acc-inline-link"
+                        onClick={() => navigateTo('search')}
+                      >
+                        Cari game serupa <Icon name="arrow-right" width="12px" height="12px" />
+                      </button>
+                    </div>
+                  </div>
+                ) : filteredBookmarks.length === 0 ? (
+                  <div className="acc-empty-box">
+                    <p className="acc-empty">Tidak ada bookmark yang cocok dengan pencarian Anda.</p>
+                    <button
+                      type="button"
+                      className="acc-inline-link"
+                      onClick={() => setBookmarkSearch('')}
+                    >
+                      Reset pencarian
+                    </button>
+                  </div>
+                ) : (
+                  <div className="acc-bookmark-list" id="account-bookmarks-list">
+                    {filteredBookmarks.map((bm) => {
+                      const game = bm?.game || {};
+                      const title = game.title || game.name || 'Untitled Game';
+                      const genres = Array.isArray(game.genres)
+                        ? game.genres
+                        : game.genreLabel
+                        ? [game.genreLabel]
+                        : game.genre
+                        ? [game.genre]
+                        : [];
+                      const appId = game.appId ?? game.app_id ?? bm.app_id;
+                      const isRealSteamGame =
+                        game.source === 'recommender' ||
+                        game.source === 'catalog' ||
+                        Boolean(game.appId || game.app_id);
+                      const steamUrl =
+                        isRealSteamGame && appId
+                          ? `https://store.steampowered.com/app/${appId}`
+                          : `https://store.steampowered.com/search/?term=${encodeURIComponent(title)}`;
+                      const isRemoving = isBookmarkPending(game) || isBookmarkPending({ id: bm.app_id });
+                      const priceLabel = formatPrice(game.price);
+
+                      return (
+                        <article key={bm.id ?? bm.app_id} className="acc-bookmark-card">
+                          <BookmarkThumb game={game} title={title} />
+
+                          <div className="acc-bookmark-body">
+                            <div className="acc-bookmark-head">
+                              <div className="min-w-0">
+                                <div className="acc-chip-row" style={{ marginBottom: 6 }}>
+                                  {genres.slice(0, 2).map((g) => (
+                                    <span key={g} className="acc-mini-chip genre">
+                                      {g}
+                                    </span>
+                                  ))}
+                                  {priceLabel !== '-' && (
+                                    <span className="acc-mini-chip">{priceLabel}</span>
+                                  )}
+                                </div>
+                                <h3 className="acc-bookmark-title">{title}</h3>
+                              </div>
+
+                              <span className="acc-item-date">
+                                Disimpan {formatShortDate(bm.created_at)}
+                              </span>
+                            </div>
+
+                            <div className="acc-item-meta">
+                              <span>{game.developer || 'Steam Developer'}</span>
+                              {game.owners && (
+                                <>
+                                  <span>&middot;</span>
+                                  <span>{game.owners} pemilik</span>
+                                </>
+                              )}
+                              {game.year && game.year !== '-' && (
+                                <>
+                                  <span>&middot;</span>
+                                  <span>{game.year}</span>
+                                </>
+                              )}
+                            </div>
+
+                            <p className="acc-item-desc">
+                              {game.description || 'Deskripsi belum tersedia.'}
+                            </p>
+
+                            <div className="acc-bookmark-actions">
+                              <a
+                                href={steamUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="rekdev-steam-link"
+                                title="Buka di Steam Store"
+                              >
+                                <span>Steam</span>
+                                <Icon name="external-link" width="11px" height="11px" />
+                              </a>
+
+                              <button
+                                type="button"
+                                className="acc-bookmark-remove-btn"
+                                onClick={() => removeBookmark(bm)}
+                                disabled={isRemoving}
+                                title="Hapus dari bookmark"
+                              >
+                                <Icon name="trash" width="12px" height="12px" />
+                                <span>{isRemoving ? 'Menghapus...' : 'Hapus'}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                className="rekdev-detail-btn"
+                                onClick={() => handleOpenBookmarkedGame(bm)}
+                              >
+                                <span>Lihat Detail</span>
+                                <Icon name="arrow-right" width="12px" height="12px" />
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
@@ -744,6 +1023,10 @@ export function AccountView() {
             <li>
               <Icon name="chart" width="14px" height="14px" />
               <span>Statistik genre &amp; estimasi pasar</span>
+            </li>
+            <li>
+              <Icon name="bookmark" width="14px" height="14px" />
+              <span>Simpan &amp; kelola bookmark game</span>
             </li>
             <li>
               <Icon name="history" width="14px" height="14px" />

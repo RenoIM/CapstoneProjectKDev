@@ -281,6 +281,18 @@ export function Icon({ name, width = "1.15em", height = "1.15em", style, classNa
           <line x1="21" y1="12" x2="9" y2="12" />
         </svg>
       );
+    case 'bookmark':
+      return (
+        <svg {...commonProps}>
+          <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+        </svg>
+      );
+    case 'bookmark-filled':
+      return (
+        <svg {...commonProps} fill="currentColor">
+          <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+        </svg>
+      );
     case 'x':
       return (
         <svg {...commonProps}>

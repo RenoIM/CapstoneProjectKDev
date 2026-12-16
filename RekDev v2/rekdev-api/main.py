@@ -86,6 +86,27 @@ def recommend(body: RecommendRequest):
     )
 
 
+# [v3.2] Model & endpoint Analisis Pasar berbasis konsep (genre, tag, deskripsi)
+class MarketAnalysisRequest(BaseModel):
+    genres: List[str] = Field(default_factory=list, max_length=10)
+    tags: List[str] = Field(default_factory=list, max_length=10)
+    description: str = Field(default="", max_length=1000)
+
+
+@app.post("/market-analysis")
+def market_analysis(body: MarketAnalysisRequest):
+    """[v3.2] Hitung kepadatan pasar, estimasi harga USD, potensi niche, tren, dan alasan kemiripan konsep."""
+    if state.engine is None:
+        raise HTTPException(status_code=503, detail=state.error or "Model belum siap")
+    if not body.genres and not body.tags and len(body.description.strip()) < 3:
+        raise HTTPException(status_code=422, detail="Isi minimal satu genre, tag, atau deskripsi.")
+    return state.engine.analyze_market(
+        genres=body.genres,
+        tags=body.tags,
+        description=body.description,
+    )
+
+
 def _ready() -> Engine:
     if state.engine is None:
         raise HTTPException(status_code=503, detail=state.error or "Model belum siap")

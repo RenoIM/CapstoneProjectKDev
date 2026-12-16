@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { GENRES, TAGS, EXAMPLE_IDEAS } from '../../constants/data';
-import { fetchCatalog, formatCompact } from '../../lib/catalog';
+import { fetchCatalog, fetchFacets, formatCompact } from '../../lib/catalog';
 import { Icon } from '../Icons';
 import { supabase } from '../../lib/supabase';
 
@@ -9,6 +9,10 @@ const GENRE_LIMIT = 6;
 const TAG_LIMIT = 6;
 const MAX_GENRES = 5;
 const MAX_TAGS = 5;
+const MAX_DESC_LENGTH = 1000;
+const POPULAR_FETCH_COUNT = 9;
+const POPULAR_SLIDE_SIZE = 3;
+const POPULAR_SLIDE_INTERVAL_MS = 10000;
 
 const PRESET_DOTS = {
   cozy: '#9cd856',
@@ -56,7 +60,10 @@ export function SearchView() {
     setSearchSummary,
     runRecommendation,
     userEmail,
-    addSearchHistory
+    addSearchHistory,
+    saveConcept,
+    isSavingConcept,
+    setActiveMarketConcept
   } = useApp();
 
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
@@ -64,6 +71,12 @@ export function SearchView() {
   const [showAllGenres, setShowAllGenres] = useState(false);
   const [showAllTags, setShowAllTags] = useState(false);
   const [tagQuery, setTagQuery] = useState('');
+  const [facets, setFacets] = useState({ genres: [], tags: [] });
+  const [isSaveConceptOpen, setIsSaveConceptOpen] = useState(false);
+  const [conceptTitleInput, setConceptTitleInput] = useState('');
+  const [conceptSaveStatus, setConceptSaveStatus] = useState({ type: '', text: '' });
+  const [popularSlide, setPopularSlide] = useState(0);
+  const [isStripPaused, setIsStripPaused] = useState(false);
   const [previewState, setPreviewState] = useState({
     items: [],
     total: 0,
@@ -74,16 +87,29 @@ export function SearchView() {
   useEffect(() => {
     const controller = new AbortController();
 
-    fetchCatalog({ sort: 'popular', page: 1, page_size: 4 }, controller.signal)
+    fetchFacets(controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted || !res) return;
+        setFacets({
+          genres: Array.isArray(res.genres) ? res.genres : [],
+          tags: Array.isArray(res.tags) ? res.tags : []
+        });
+      })
+      .catch(() => {
+        /* fallback tetap memakai daftar statis GENRES & TAGS */
+      });
+
+    fetchCatalog({ sort: 'popular', page: 1, page_size: POPULAR_FETCH_COUNT }, controller.signal)
       .then((res) => {
         if (controller.signal.aborted) return;
-        const items = Array.isArray(res?.items) ? res.items.slice(0, 4) : [];
+        const items = Array.isArray(res?.items) ? res.items.slice(0, POPULAR_FETCH_COUNT) : [];
         setPreviewState({
           items,
           total: Number(res?.total) || items.length,
           isLoading: false,
           hasError: false
         });
+        setPopularSlide(0);
       })
       .catch((err) => {
         if (controller.signal.aborted || err.name === 'AbortError') return;
@@ -98,11 +124,47 @@ export function SearchView() {
     return () => controller.abort();
   }, []);
 
-  const visibleGenres = showAllGenres
-    ? GENRES
-    : GENRES.filter((g, i) => i < GENRE_LIMIT || selectedGenres.includes(g.value));
+  const allGenres = useMemo(() => {
+    const seen = new Set(GENRES.map((g) => g.value.toLowerCase()));
+    const extra = (facets.genres || [])
+      .filter((g) => g?.label && !seen.has(g.label.toLowerCase()))
+      .slice(0, 12)
+      .map((g) => ({ value: g.label }));
+    return [...GENRES, ...extra];
+  }, [facets.genres]);
 
-  const filteredTags = TAGS.filter((t) =>
+  const allTags = useMemo(() => {
+    const seen = new Set(TAGS.map((t) => t.toLowerCase()));
+    const extra = (facets.tags || [])
+      .map((t) => t?.label)
+      .filter((label) => label && !seen.has(label.toLowerCase()));
+    return [...TAGS, ...extra];
+  }, [facets.tags]);
+
+  const popularSlides = useMemo(() => {
+    const items = previewState.items || [];
+    const chunks = [];
+    for (let i = 0; i < items.length; i += POPULAR_SLIDE_SIZE) {
+      chunks.push(items.slice(i, i + POPULAR_SLIDE_SIZE));
+    }
+    return chunks;
+  }, [previewState.items]);
+
+  useEffect(() => {
+    if (popularSlides.length <= 1 || isStripPaused) return undefined;
+    const timer = setInterval(() => {
+      setPopularSlide((prev) => (prev + 1) % popularSlides.length);
+    }, POPULAR_SLIDE_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [popularSlides.length, isStripPaused]);
+
+  const activeSlideIndex = popularSlides.length > 0 ? popularSlide % popularSlides.length : 0;
+
+  const visibleGenres = showAllGenres
+    ? allGenres
+    : allGenres.filter((g, i) => i < GENRE_LIMIT || selectedGenres.includes(g.value));
+
+  const filteredTags = allTags.filter((t) =>
     t.toLowerCase().includes(tagQuery.trim().toLowerCase())
   );
 
@@ -165,6 +227,37 @@ export function SearchView() {
     setDescription('');
     setActiveExample(null);
     setHasAttemptedSubmit(false);
+    setIsSaveConceptOpen(false);
+    setConceptTitleInput('');
+    setConceptSaveStatus({ type: '', text: '' });
+  };
+
+  const handleSaveConceptClick = async () => {
+    if (!hasAnyInput) return;
+    if (!isSaveConceptOpen) {
+      setConceptSaveStatus({ type: '', text: '' });
+      setIsSaveConceptOpen(true);
+      return;
+    }
+
+    const res = await saveConcept({
+      title: conceptTitleInput,
+      genres: selectedGenres,
+      tags: selectedTags,
+      description: description.trim()
+    });
+
+    if (!res.success) {
+      setConceptSaveStatus({ type: 'error', text: res.error || 'Gagal menyimpan konsep.' });
+      return;
+    }
+
+    setIsSaveConceptOpen(false);
+    setConceptTitleInput('');
+    setConceptSaveStatus({
+      type: 'success',
+      text: `Konsep "${res.concept.title}" disimpan. Siap dianalisis di Analisis Pasar.`
+    });
   };
 
   const isGenreValid = selectedGenres.length > 0;
@@ -217,6 +310,14 @@ export function SearchView() {
       console.warn('Gagal mencatat riwayat riset ke Supabase:', err);
     }
 
+    setActiveMarketConcept({
+      id: 'search-draft',
+      title: 'Konsep dari Cari Game',
+      genres: [...selectedGenres],
+      tags: [...selectedTags],
+      description: description.trim()
+    });
+
     runRecommendation({
       genres: selectedGenres,
       tags: selectedTags,
@@ -228,9 +329,10 @@ export function SearchView() {
 
   const length = description.length;
   const remaining = Math.max(20 - trimmedLength, 0);
-  const charCountState = remaining > 0 ? 'minimum' : length >= 220 ? 'limit' : 'ready';
-  const charCountText = remaining > 0 ? `${length} / 240 · min 20` : `${length} / 240`;
-  const meterPercent = Math.min(100, Math.round((length / 240) * 100));
+  const charCountState = remaining > 0 ? 'minimum' : length >= MAX_DESC_LENGTH - 50 ? 'limit' : 'ready';
+  const charCountText =
+    remaining > 0 ? `${length} / ${MAX_DESC_LENGTH} · min 20` : `${length} / ${MAX_DESC_LENGTH}`;
+  const meterPercent = Math.min(100, Math.round((length / MAX_DESC_LENGTH) * 100));
   const hasAnyInput = selectedGenres.length > 0 || selectedTags.length > 0 || description.trim().length > 0;
 
   return (
@@ -296,9 +398,6 @@ export function SearchView() {
                     onClick={() => toggleGenre(genre.value)}
                     aria-pressed={isSelected}
                   >
-                    <span className="chip-emoji">
-                      <Icon name={genre.iconType} />
-                    </span>
                     {genre.value}
                   </button>
                 );
@@ -306,13 +405,13 @@ export function SearchView() {
             </div>
 
             <div className="v3-cell-foot">
-              {GENRES.length > GENRE_LIMIT && (
+              {allGenres.length > GENRE_LIMIT && (
                 <button
                   type="button"
                   className="chip-toggle"
                   onClick={() => setShowAllGenres((v) => !v)}
                 >
-                  {showAllGenres ? 'Ringkas' : `Semua (${GENRES.length})`}
+                  {showAllGenres ? 'Ringkas' : `Semua (${allGenres.length})`}
                 </button>
               )}
               {hasAttemptedSubmit && !isGenreValid && (
@@ -370,13 +469,13 @@ export function SearchView() {
             </div>
 
             <div className="v3-cell-foot">
-              {!tagQuery.trim() && TAGS.length > TAG_LIMIT && (
+              {!tagQuery.trim() && allTags.length > TAG_LIMIT && (
                 <button
                   type="button"
                   className="chip-toggle"
                   onClick={() => setShowAllTags((v) => !v)}
                 >
-                  {showAllTags ? 'Ringkas' : `Semua (${TAGS.length})`}
+                  {showAllTags ? 'Ringkas' : `Semua (${allTags.length})`}
                 </button>
               )}
               {hasAttemptedSubmit && !isTagValid && (
@@ -410,11 +509,11 @@ export function SearchView() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               minLength={20}
-              maxLength={240}
+              maxLength={MAX_DESC_LENGTH}
               aria-describedby="char-count description-error"
               aria-invalid={hasAttemptedSubmit && !isDescriptionValid}
               placeholder="Tulis mekanik utama & keunikan game (bahasa Inggris disarankan)..."
-              rows={3}
+              rows={4}
             />
           </div>
 
@@ -450,9 +549,21 @@ export function SearchView() {
 
           <div className="v3-footer-actions">
             {hasAnyInput && (
-              <button type="button" className="reset-form-btn" onClick={handleResetForm}>
-                Reset
-              </button>
+              <>
+                <button type="button" className="reset-form-btn" onClick={handleResetForm}>
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  className="save-concept-btn"
+                  onClick={handleSaveConceptClick}
+                  disabled={isSavingConcept}
+                  title="Simpan genre, tag, dan deskripsi sebagai konsep untuk Analisis Pasar"
+                >
+                  <Icon name="bookmark" width="12px" height="12px" />
+                  <span>{isSaveConceptOpen ? 'Simpan Sekarang' : 'Simpan Konsep'}</span>
+                </button>
+              </>
             )}
             <button className="submit-button" type="submit">
               <span>Temukan game serupa</span>
@@ -462,13 +573,69 @@ export function SearchView() {
             </button>
           </div>
         </div>
+
+        {isSaveConceptOpen && (
+          <div className="v3-save-concept-bar" role="region" aria-label="Simpan konsep ide">
+            <input
+              type="text"
+              className="v3-concept-title-input"
+              value={conceptTitleInput}
+              onChange={(e) => setConceptTitleInput(e.target.value)}
+              placeholder="Nama konsep (opsional, mis. Shooter Taktis Co-op)..."
+              maxLength={80}
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="reset-form-btn"
+                onClick={() => {
+                  setIsSaveConceptOpen(false);
+                  setConceptTitleInput('');
+                }}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                className="save-concept-confirm-btn"
+                onClick={handleSaveConceptClick}
+                disabled={isSavingConcept}
+              >
+                {isSavingConcept ? 'Menyimpan...' : 'Simpan ke Akun'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {conceptSaveStatus.text && (
+          <div className={`v3-concept-status ${conceptSaveStatus.type}`} role="status">
+            <span>{conceptSaveStatus.text}</span>
+            {conceptSaveStatus.type === 'success' && (
+              <button
+                type="button"
+                className="acc-inline-link"
+                onClick={() => navigateTo('dashboard')}
+              >
+                <span>Buka Analisis Pasar</span>
+                <Icon name="arrow-right" width="12px" height="12px" />
+              </button>
+            )}
+          </div>
+        )}
       </form>
 
       {!previewState.hasError && (previewState.isLoading || previewState.items.length > 0) && (
-        <section className="catalog-strip" aria-label="Game terpopuler di dataset Steam">
+        <section
+          className="catalog-strip"
+          aria-label="Game terpopuler di dataset Steam"
+          onMouseEnter={() => setIsStripPaused(true)}
+          onMouseLeave={() => setIsStripPaused(false)}
+          onFocus={() => setIsStripPaused(true)}
+          onBlur={() => setIsStripPaused(false)}
+        >
           <div className="catalog-strip-head">
             <div className="catalog-strip-meta">
-              <span className="catalog-strip-kicker">GAME TERPOPULE</span>
+              <span className="catalog-strip-kicker">GAME TERPOPULER</span>
               {previewState.total > 0 && (
                 <span className="catalog-strip-count">
                   {formatCompact(previewState.total)} game
@@ -476,52 +643,112 @@ export function SearchView() {
               )}
             </div>
 
-            <button
-              type="button"
-              className="catalog-strip-all"
-              onClick={() => navigateTo('library')}
-            >
-              <span>Jelajahi semua</span>
-              <Icon name="arrow-right" width="12px" height="12px" />
-            </button>
+            <div className="catalog-strip-controls">
+              {popularSlides.length > 1 && (
+                <div className="catalog-strip-pager" aria-label="Navigasi slide game terpopuler">
+                  <button
+                    type="button"
+                    className="catalog-strip-arrow"
+                    onClick={() =>
+                      setPopularSlide((prev) => (prev - 1 + popularSlides.length) % popularSlides.length)
+                    }
+                    title="3 game sebelumnya"
+                    aria-label="3 game sebelumnya"
+                  >
+                    <Icon name="arrow-left" width="11px" height="11px" />
+                  </button>
+
+                  <div className="catalog-strip-dots" role="tablist" aria-label="Pilih grup game">
+                    {popularSlides.map((_, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeSlideIndex === idx}
+                        className={`catalog-strip-dot ${activeSlideIndex === idx ? 'active' : ''}`}
+                        onClick={() => setPopularSlide(idx)}
+                        aria-label={`Tampilkan grup ${idx + 1} dari ${popularSlides.length}`}
+                      />
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="catalog-strip-arrow"
+                    onClick={() => setPopularSlide((prev) => (prev + 1) % popularSlides.length)}
+                    title="3 game berikutnya"
+                    aria-label="3 game berikutnya"
+                  >
+                    <Icon name="arrow-right" width="11px" height="11px" />
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="catalog-strip-all"
+                onClick={() => navigateTo('library')}
+              >
+                <span>Jelajahi semua</span>
+                <Icon name="arrow-right" width="12px" height="12px" />
+              </button>
+            </div>
           </div>
 
-          <div className="catalog-strip-frame" aria-busy={previewState.isLoading}>
-            {previewState.items.length > 0
-              ? previewState.items.map((game) => {
-                const firstGenre = (game.genres && game.genres[0]) || 'Steam';
-                return (
-                  <button
-                    key={game.id ?? game.appId ?? game.title}
-                    type="button"
-                    className="catalog-strip-item"
-                    onClick={() =>
-                      navigateTo('detail', {
-                        game: { ...game, source: 'catalog' },
-                        source: 'search'
-                      })
-                    }
+          <div className="catalog-strip-viewport" aria-busy={previewState.isLoading}>
+            {popularSlides.length > 0 ? (
+              <div
+                className="catalog-strip-track"
+                style={{ transform: `translate3d(-${activeSlideIndex * 100}%, 0, 0)` }}
+              >
+                {popularSlides.map((group, slideIdx) => (
+                  <div
+                    key={slideIdx}
+                    className="catalog-strip-slide"
+                    aria-hidden={activeSlideIndex !== slideIdx}
                   >
-                    <CatalogPreviewThumb game={game} />
-                    <div className="catalog-strip-info">
-                      <strong className="catalog-strip-title">{game.title}</strong>
-                      <span className="catalog-strip-sub">
-                        <span>{firstGenre}</span>
-                        <span>{game.owners || '-'} pemilik</span>
-                      </span>
-                    </div>
-                  </button>
-                );
-              })
-              : [0, 1, 2, 3].map((slot) => (
-                <div key={slot} className="catalog-strip-item skeleton" aria-hidden="true">
-                  <div className="catalog-strip-thumb" />
-                  <div className="catalog-strip-info">
-                    <span className="catalog-strip-skel-line wide" />
-                    <span className="catalog-strip-skel-line" />
+                    {group.map((game) => {
+                      const firstGenre = (game.genres && game.genres[0]) || 'Steam';
+                      return (
+                        <button
+                          key={game.id ?? game.appId ?? game.title}
+                          type="button"
+                          className="catalog-strip-item"
+                          tabIndex={activeSlideIndex === slideIdx ? 0 : -1}
+                          onClick={() =>
+                            navigateTo('detail', {
+                              game: { ...game, source: 'catalog' },
+                              source: 'search'
+                            })
+                          }
+                        >
+                          <CatalogPreviewThumb game={game} />
+                          <div className="catalog-strip-info">
+                            <strong className="catalog-strip-title">{game.title}</strong>
+                            <span className="catalog-strip-sub">
+                              <span>{firstGenre}</span>
+                              <span>{game.owners || '-'} pemilik</span>
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
+            ) : (
+              <div className="catalog-strip-slide">
+                {[0, 1, 2].map((slot) => (
+                  <div key={slot} className="catalog-strip-item skeleton" aria-hidden="true">
+                    <div className="catalog-strip-thumb" />
+                    <div className="catalog-strip-info">
+                      <span className="catalog-strip-skel-line wide" />
+                      <span className="catalog-strip-skel-line" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </section>
       )}

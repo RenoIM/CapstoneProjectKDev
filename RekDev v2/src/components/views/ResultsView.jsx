@@ -4,9 +4,10 @@ import { Icon } from '../Icons';
 
 const SIMILARITY_OPTIONS = [
   { value: 0, label: 'Semua kemiripan' },
-  { value: 20, label: '20% ke atas' },
   { value: 30, label: '30% ke atas' },
-  { value: 40, label: '40% ke atas' }
+  { value: 50, label: '50% ke atas' },
+  { value: 65, label: '65% ke atas' },
+  { value: 75, label: '75% ke atas' }
 ];
 
 const ART_CLASSES = ['game-art-one', 'game-art-two', 'game-art-three'];
@@ -43,6 +44,10 @@ export function ResultsView() {
   const {
     navigateTo,
     searchSummary,
+    activeQuery,
+    selectedGenres,
+    selectedTags,
+    description,
     results,
     resultsMeta,
     isLoadingResults,
@@ -53,13 +58,21 @@ export function ResultsView() {
   const [genreFilter, setGenreFilter] = useState('all');
   const [similarityFilter, setSimilarityFilter] = useState(0);
   const [sortBy, setSortBy] = useState('best');
+  const [expandQueryDesc, setExpandQueryDesc] = useState(false);
 
-  // Setiap pencarian baru: kembalikan filter ke awal
+  // Setiap pencarian baru: kembalikan filter & toggle ringkas ke awal
   useEffect(() => {
     setGenreFilter('all');
     setSimilarityFilter(0);
     setSortBy('best');
+    setExpandQueryDesc(false);
   }, [results]);
+
+  const queryGenres = activeQuery?.genres ?? selectedGenres ?? [];
+  const queryTags = activeQuery?.tags ?? selectedTags ?? [];
+  const queryDescription = (activeQuery?.description ?? description ?? '').trim();
+  const hasStructuredQuery = queryGenres.length > 0 || queryTags.length > 0 || Boolean(queryDescription);
+  const isLongQueryDesc = queryDescription.length > 180;
 
   const genreOptions = useMemo(() => {
     const seen = new Map();
@@ -116,13 +129,69 @@ export function ResultsView() {
         </button>
       </div>
 
-      <div className="results-query-bar">
-        <div className="results-query-meta">
-          <span className="results-query-tag">PARAMETER AKTIF</span>
-          <p id="query-summary-text" className="results-query-text">
-            {searchSummary || '-'}
-          </p>
-        </div>
+      <div className="rq-card" id="query-summary-text" aria-label="Parameter pencarian aktif">
+        {hasStructuredQuery ? (
+          <>
+            {(queryGenres.length > 0 || queryTags.length > 0) && (
+              <div className="rq-chips-row">
+                {queryGenres.length > 0 && (
+                  <div className="rq-group">
+                    <span className="rq-label">GENRE</span>
+                    <div className="rq-chips">
+                      {queryGenres.map((genre) => (
+                        <span key={genre} className="rq-chip genre">
+                          {genre}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {queryGenres.length > 0 && queryTags.length > 0 && (
+                  <span className="rq-divider" aria-hidden="true" />
+                )}
+
+                {queryTags.length > 0 && (
+                  <div className="rq-group">
+                    <span className="rq-label">TAG</span>
+                    <div className="rq-chips">
+                      {queryTags.map((tag) => (
+                        <span key={tag} className="rq-chip">
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {queryDescription && (
+              <div className={`rq-desc-row ${queryGenres.length > 0 || queryTags.length > 0 ? 'has-top' : ''}`}>
+                <span className="rq-label">KONSEP</span>
+                <div className="rq-desc-wrap">
+                  <p className={`rq-desc-text ${isLongQueryDesc && !expandQueryDesc ? 'clamped' : ''}`}>
+                    {queryDescription}
+                  </p>
+                  {isLongQueryDesc && (
+                    <button
+                      type="button"
+                      className="rq-expand-btn"
+                      onClick={() => setExpandQueryDesc((v) => !v)}
+                    >
+                      {expandQueryDesc ? 'Ringkas' : 'Lihat lengkap'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="rq-desc-row">
+            <span className="rq-label">KONSEP</span>
+            <p className="rq-desc-text">{searchSummary || 'Belum ada parameter pencarian.'}</p>
+          </div>
+        )}
       </div>
 
       {isLoadingResults && (
